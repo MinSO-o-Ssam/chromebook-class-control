@@ -270,7 +270,17 @@ app.post('/api/rooms/:roomCode/upload', upload.single('file'), async (req, res) 
     targetBoard.sharedStudentOverlay = null;
 
     broadcastBoardState(room);
-    res.json({ ok: true, boardId: targetBoard.id, doc: targetBoard.doc });
+    res.json({
+      ok: true,
+      boardState: {
+        activeBoardId: targetBoard.id,
+        activeBoardLabel: targetBoard.label,
+        boards: serializeBoardsSummary(room),
+        doc: targetBoard.doc,
+        teacherStrokesByPage: targetBoard.teacherStrokesByPage,
+        sharedStudentOverlay: targetBoard.sharedStudentOverlay
+      }
+    });
   } catch (err) {
     console.error('[upload error]', err);
     res.status(400).json({ error: err.message || '파일 처리 중 오류가 발생했습니다.' });

@@ -18,8 +18,8 @@ export async function loadPdfDocument(url) {
 }
 
 /**
- * Renders a PDF page at high resolution (2000px wide) matching the page's natural aspect ratio
- * so A4 portrait worksheets and landscape PPT slides both stay razor-sharp even at 250%~300% zoom.
+ * Keeps both canvas width and height <= 1500px so iPad Safari and low-RAM/ARM Chromebooks
+ * never hit GPU texture size (2048px) or canvas memory limits that cause blank/cropped pages.
  */
 export async function renderPdfPageToCanvas(url, pageNum, canvas) {
   const doc = await loadPdfDocument(url);
@@ -27,12 +27,12 @@ export async function renderPdfPageToCanvas(url, pageNum, canvas) {
   const page = await doc.getPage(safePage);
 
   const baseViewport = page.getViewport({ scale: 1 });
-  const targetWidth = 2000;
-  const scale = targetWidth / baseViewport.width;
+  const maxDim = 1500;
+  const scale = Math.min(maxDim / baseViewport.width, maxDim / baseViewport.height);
   const viewport = page.getViewport({ scale });
 
-  canvas.width = Math.ceil(viewport.width);
-  canvas.height = Math.ceil(viewport.height);
+  canvas.width = Math.max(1, Math.floor(viewport.width));
+  canvas.height = Math.max(1, Math.floor(viewport.height));
 
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#ffffff';
@@ -52,10 +52,12 @@ export function renderImageToCanvas(url, canvas) {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      const targetWidth = Math.min(2000, Math.max(1280, img.naturalWidth || 1280));
-      const aspect = (img.naturalHeight || 720) / (img.naturalWidth || 1280);
-      canvas.width = targetWidth;
-      canvas.height = Math.round(targetWidth * aspect);
+      const natW = img.naturalWidth || 1280;
+      const natH = img.naturalHeight || 720;
+      const maxDim = 1500;
+      const scale = Math.min(1, maxDim / Math.max(natW, natH));
+      canvas.width = Math.max(1, Math.round(natW * scale));
+      canvas.height = Math.max(1, Math.round(natH * scale));
       const ctx = canvas.getContext('2d');
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -68,8 +70,8 @@ export function renderImageToCanvas(url, canvas) {
 }
 
 export function renderBlankBoardToCanvas(canvas) {
-  canvas.width = 1600;
-  canvas.height = 900;
+  canvas.width = 1440;
+  canvas.height = 810;
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);

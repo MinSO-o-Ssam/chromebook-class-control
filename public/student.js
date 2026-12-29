@@ -43,6 +43,8 @@ const zoomCtrl = createZoomController({
 document.getElementById('btn-stu-zoom-in').addEventListener('click', () => zoomCtrl.zoomBy(0.25));
 document.getElementById('btn-stu-zoom-out').addEventListener('click', () => zoomCtrl.zoomBy(-0.25));
 document.getElementById('btn-stu-zoom-reset').addEventListener('click', () => zoomCtrl.resetZoom());
+document.getElementById('btn-stu-fit-page').addEventListener('click', () => zoomCtrl.fitPage());
+document.getElementById('btn-stu-fit-width').addEventListener('click', () => zoomCtrl.fitWidth());
 document.getElementById('btn-stu-fullscreen').addEventListener('click', () => zoomCtrl.toggleFullscreen());
 
 let drawing = false;

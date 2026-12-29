@@ -6,8 +6,9 @@ export function createZoomController({
   fullscreenBtnEl
 }) {
   let zoom = 1.0;
-  let docW = 1600;
-  let docH = 900;
+  let fitMode = 'page'; // 'page' (entire page fits inside viewport, zero cutoff) | 'width'
+  let docW = 1440;
+  let docH = 810;
   let panMode = false;
   let isPanning = false;
   let panStartX = 0;
@@ -15,19 +16,36 @@ export function createZoomController({
   let panScrollL = 0;
   let panScrollT = 0;
 
-  // Pinch-to-zoom state
+  // Two-finger pinch & pan state
   let pinchStartDist = 0;
   let pinchStartZoom = 1.0;
+  let pinchMidX = 0;
+  let pinchMidY = 0;
+  let pinchScrollL = 0;
+  let pinchScrollT = 0;
+
+  function computeBaseSize() {
+    const availW = Math.max(260, viewportEl.clientWidth - 28);
+    const availH = Math.max(240, viewportEl.clientHeight - 28);
+    if (fitMode === 'width') {
+      return { baseW: availW, baseH: availW * (docH / docW) };
+    }
+    // Fit entire page inside viewport so nothing is ever cut off
+    const scale = Math.min(availW / docW, availH / docH);
+    return { baseW: docW * scale, baseH: docH * scale };
+  }
 
   function applyLayout(preserveCenter = false) {
+    if (!viewportEl.clientWidth || !viewportEl.clientHeight) return;
+
     const prevW = stageEl.offsetWidth || 1;
     const prevH = stageEl.offsetHeight || 1;
     const centerRatioX = (viewportEl.scrollLeft + viewportEl.clientWidth / 2) / prevW;
     const centerRatioY = (viewportEl.scrollTop + viewportEl.clientHeight / 2) / prevH;
 
-    const baseWidth = Math.max(280, viewportEl.clientWidth - 24);
-    const stageW = Math.round(baseWidth * zoom);
-    const stageH = Math.round(stageW * (docH / docW));
+    const { baseW, baseH } = computeBaseSize();
+    const stageW = Math.max(120, Math.round(baseW * zoom));
+    const stageH = Math.max(120, Math.round(baseH * zoom));
 
     stageEl.style.width = `${stageW}px`;
     stageEl.style.height = `${stageH}px`;
@@ -43,7 +61,7 @@ export function createZoomController({
   }
 
   function setZoom(next, preserveCenter = true) {
-    zoom = Math.max(0.5, Math.min(3.5, Math.round(next * 100) / 100));
+    zoom = Math.max(0.5, Math.min(4.0, Math.round(next * 100) / 100));
     applyLayout(preserveCenter);
   }
 
@@ -51,9 +69,25 @@ export function createZoomController({
     setZoom(zoom + delta, true);
   }
 
+  function fitPage() {
+    fitMode = 'page';
+    zoom = 1.0;
+    applyLayout(false);
+    viewportEl.scrollLeft = 0;
+    viewportEl.scrollTop = 0;
+  }
+
+  function fitWidth() {
+    fitMode = 'width';
+    zoom = 1.0;
+    applyLayout(false);
+    viewportEl.scrollLeft = 0;
+    viewportEl.scrollTop = 0;
+  }
+
   function setDocumentSize(w, h) {
-    docW = w || 1600;
-    docH = h || 900;
+    docW = w || 1440;
+    docH = h || 810;
     applyLayout(false);
   }
 
@@ -70,20 +104,17 @@ export function createZoomController({
     requestAnimationFrame(() => applyLayout(false));
   }
 
-  // Ctrl + Mouse Wheel zooms ONLY the lesson material, not the whole browser page
+  // Ctrl + Mouse Wheel zooms ONLY the lesson material
   viewportEl.addEventListener('wheel', (e) => {
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
-      const step = e.deltaY < 0 ? 0.15 : -0.15;
-      zoomBy(step);
+      zoomBy(e.deltaY < 0 ? 0.2 : -0.2);
     }
   }, { passive: false });
 
-  // Two-finger pinch-to-zoom on Chromebooks & tablets
+  // Two-finger pinch-to-zoom + two-finger pan on Chromebooks & tablets
   function touchDist(t1, t2) {
-    const dx = t1.clientX - t2.clientX;
-    const dy = t1.clientY - t2.clientY;
-    return Math.hypot(dx, dy);
+    return Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
   }
 
   viewportEl.addEventListener('touchstart', (e) => {
@@ -91,6 +122,10 @@ export function createZoomController({
       e.preventDefault();
       pinchStartDist = touchDist(e.touches[0], e.touches[1]);
       pinchStartZoom = zoom;
+      pinchMidX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+      pinchMidY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      pinchScrollL = viewportEl.scrollLeft;
+      pinchScrollT = viewportEl.scrollTop;
     }
   }, { passive: false });
 
@@ -98,8 +133,11 @@ export function createZoomController({
     if (e.touches.length === 2 && pinchStartDist > 0) {
       e.preventDefault();
       const dist = touchDist(e.touches[0], e.touches[1]);
-      const ratio = dist / pinchStartDist;
-      setZoom(pinchStartZoom * ratio, true);
+      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+      const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      setZoom(pinchStartZoom * (dist / pinchStartDist), true);
+      viewportEl.scrollLeft = Math.max(0, pinchScrollL - (midX - pinchMidX));
+      viewportEl.scrollTop = Math.max(0, pinchScrollT - (midY - pinchMidY));
     }
   }, { passive: false });
 
@@ -107,7 +145,7 @@ export function createZoomController({
     if (e.touches.length < 2) pinchStartDist = 0;
   });
 
-  // Mouse drag-to-pan when Hand (이동) mode is active
+  // Mouse drag-to-pan in Hand (이동) mode
   viewportEl.addEventListener('pointerdown', (e) => {
     if (!panMode || e.pointerType === 'touch') return;
     isPanning = true;
@@ -128,12 +166,19 @@ export function createZoomController({
   viewportEl.addEventListener('pointerup', stopPan);
   viewportEl.addEventListener('pointercancel', stopPan);
 
+  // Recalculate automatically whenever viewport becomes visible or resizes
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(() => applyLayout(false));
+    ro.observe(viewportEl);
+  }
   window.addEventListener('resize', () => applyLayout(false));
 
   return {
     setZoom,
     zoomBy,
-    resetZoom: () => setZoom(1.0, false),
+    fitPage,
+    fitWidth,
+    resetZoom: fitPage,
     setDocumentSize,
     setPanMode,
     isPanMode: () => panMode,
@@ -143,9 +188,6 @@ export function createZoomController({
   };
 }
 
-/**
- * Draws a stroke stored in normalized 0..1 coordinates (also supports legacy pixel coords).
- */
 export function drawNormalizedStroke(ctx, canvas, s) {
   if (!s || !s.points || !s.points.length) return;
   const cw = canvas.width;

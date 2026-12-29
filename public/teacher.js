@@ -37,14 +37,17 @@ const zoomCtrl = createZoomController({
 document.getElementById('btn-zoom-in').addEventListener('click', () => zoomCtrl.zoomBy(0.25));
 document.getElementById('btn-zoom-out').addEventListener('click', () => zoomCtrl.zoomBy(-0.25));
 document.getElementById('btn-zoom-reset').addEventListener('click', () => zoomCtrl.resetZoom());
+document.getElementById('btn-fit-page').addEventListener('click', () => zoomCtrl.fitPage());
+document.getElementById('btn-fit-width').addEventListener('click', () => zoomCtrl.fitWidth());
 document.getElementById('btn-fullscreen').addEventListener('click', () => zoomCtrl.toggleFullscreen());
 
+let joinedAsTeacher = false;
 let drawing = false;
 let tool = 'pen';
 let color = '#dc2626';
 let currentStroke = null;
 
-// ==================== LOGIN ====================
+// ==================== LOGIN & AUTO-REJOIN ====================
 document.getElementById('btn-login').addEventListener('click', joinAsTeacher);
 document.getElementById('login-pin').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') joinAsTeacher();
@@ -62,6 +65,7 @@ function joinAsTeacher() {
       errEl.classList.remove('hidden');
       return;
     }
+    joinedAsTeacher = true;
     state.roomCode = roomCode;
     state.pin = pin;
     document.getElementById('login-overlay').classList.add('hidden');
@@ -70,6 +74,15 @@ function joinAsTeacher() {
     applyFullState(res.state);
   });
 }
+
+// Rejoin automatically if tablet/mobile suspends WebSocket (e.g. while OS file picker is open)
+socket.on('connect', () => {
+  if (joinedAsTeacher) {
+    socket.emit('teacher:join', { roomCode: state.roomCode, pin: state.pin }, (res) => {
+      if (res && res.ok) applyFullState(res.state);
+    });
+  }
+});
 
 function applyFullState(s) {
   state.remainingSec = s.remainingSec;
@@ -272,6 +285,15 @@ document.getElementById('doc-upload').addEventListener('change', async (e) => {
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || '업로드 실패');
+    if (data.boardState) {
+      state.activeBoardId = data.boardState.activeBoardId;
+      state.boards = data.boardState.boards || state.boards;
+      state.doc = data.boardState.doc;
+      state.teacherStrokesByPage = data.boardState.teacherStrokesByPage || {};
+      state.sharedStudentOverlay = data.boardState.sharedStudentOverlay || null;
+      renderBoardTabs();
+      await renderCurrentDocument();
+    }
     statusEl.textContent = '공유 완료!';
     setTimeout(() => { statusEl.textContent = ''; }, 3000);
   } catch (err) {
