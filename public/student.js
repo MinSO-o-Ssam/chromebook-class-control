@@ -68,6 +68,21 @@ if (params.get('autolaunch') === '1' && state.name) {
   joinClass();
 }
 
+function applyStudentRoomState(s) {
+  state.remainingSec = s.remainingSec;
+  state.isRunning = s.isRunning;
+  state.isGlobalLocked = s.isGlobalLocked;
+  state.isSessionEnded = s.isSessionEnded;
+  state.isIndividualLocked = Boolean(s.isIndividualLocked);
+  state.isOverrideUnlocked = Boolean(s.isOverrideUnlocked);
+  state.activeBoardId = s.activeBoardId || 'default';
+  state.activeBoardLabel = s.activeBoardLabel || '보드 1';
+  state.doc = s.doc;
+  state.teacherStrokesByPage = s.teacherStrokesByPage || {};
+  state.sharedStudentOverlay = s.sharedStudentOverlay || null;
+  updateLockAndTimerUI();
+}
+
 function joinClass() {
   const roomCode = document.getElementById('join-room').value.trim().toUpperCase() || '4829';
   const name = document.getElementById('join-name').value.trim() || `학생 (${state.studentId.slice(-4)})`;
@@ -92,19 +107,7 @@ function joinClass() {
     document.getElementById('stu-name-label').textContent = state.name;
     document.getElementById('stu-room-pill').textContent = `수업 ${state.roomCode}`;
 
-    const s = res.state;
-    state.remainingSec = s.remainingSec;
-    state.isRunning = s.isRunning;
-    state.isGlobalLocked = s.isGlobalLocked;
-    state.isSessionEnded = s.isSessionEnded;
-    state.isIndividualLocked = s.isIndividualLocked;
-    state.activeBoardId = s.activeBoardId || 'default';
-    state.activeBoardLabel = s.activeBoardLabel || '보드 1';
-    state.doc = s.doc;
-    state.teacherStrokesByPage = s.teacherStrokesByPage || {};
-    state.sharedStudentOverlay = s.sharedStudentOverlay || null;
-
-    updateLockAndTimerUI();
+    applyStudentRoomState(res.state);
     renderCurrentDocument().then(() => {
       sendLivePreviewNow();
     });
@@ -118,6 +121,11 @@ socket.on('connect', () => {
       studentId: state.studentId,
       name: state.name,
       device: state.device
+    }, (res) => {
+      if (res && res.ok && res.state) {
+        applyStudentRoomState(res.state);
+        renderCurrentDocument();
+      }
     });
   }
 });
@@ -128,16 +136,22 @@ socket.on('timer:sync', (t) => {
   state.isRunning = t.isRunning;
   state.isGlobalLocked = t.isGlobalLocked;
   state.isSessionEnded = t.isSessionEnded;
+  if (state.isSessionEnded || state.isGlobalLocked || state.remainingSec <= 0) {
+    // Only clear overrideUnlock if timer just hit 0 or global lock turned on
+    if (state.isRunning) state.isOverrideUnlocked = false;
+  }
   updateLockAndTimerUI();
 });
 
-socket.on('student:individualLock', ({ locked }) => {
+socket.on('student:individualLock', ({ locked, overrideUnlock }) => {
   state.isIndividualLocked = Boolean(locked);
+  state.isOverrideUnlocked = Boolean(overrideUnlock);
   updateLockAndTimerUI();
 });
 
 socket.on('student:individualLockAllCleared', () => {
   state.isIndividualLocked = false;
+  state.isOverrideUnlocked = false;
   updateLockAndTimerUI();
 });
 
@@ -185,8 +199,28 @@ socket.on('board:sharedOverlay', (overlay) => {
 
 // ==================== LOCK ENFORCEMENT ====================
 function isLocked() {
-  return state.isSessionEnded || state.isGlobalLocked || state.remainingSec <= 0 || state.isIndividualLocked;
+  if (state.isSessionEnded) return true;
+  if (state.isIndividualLocked) return true;
+  if (state.isOverrideUnlocked) return false;
+  return state.isGlobalLocked || state.remainingSec <= 0;
 }
+
+// Ultra-reliable HTTP backup sync every 3s while locked so unlock is NEVER missed
+setInterval(async () => {
+  if (!state.joined || !isLocked()) return;
+  try {
+    const resp = await fetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/status?studentId=${encodeURIComponent(state.studentId)}`, { cache: 'no-store' });
+    if (!resp.ok) return;
+    const d = await resp.json();
+    state.remainingSec = d.remainingSec;
+    state.isRunning = d.isRunning;
+    state.isGlobalLocked = Boolean(d.isGlobalLocked);
+    state.isSessionEnded = Boolean(d.isSessionEnded);
+    state.isIndividualLocked = Boolean(d.isIndividualLocked);
+    state.isOverrideUnlocked = Boolean(d.isOverrideUnlocked);
+    updateLockAndTimerUI();
+  } catch {}
+}, 3000);
 
 function formatTime(sec) {
   const s = Math.max(0, Math.floor(sec));

@@ -248,7 +248,15 @@ document.querySelectorAll('[data-delta]').forEach((btn) => {
   });
 });
 document.getElementById('btn-start-pause').addEventListener('click', () => socket.emit('teacher:toggleTimer'));
-document.getElementById('btn-global-lock').addEventListener('click', () => socket.emit('teacher:toggleGlobalLock'));
+document.getElementById('btn-global-lock').addEventListener('click', () => {
+  socket.emit('teacher:toggleGlobalLock', (res) => {
+    if (!res || !res.ok) {
+      socket.emit('teacher:join', { roomCode: state.roomCode, pin: state.pin }, (j) => {
+        if (j && j.ok) socket.emit('teacher:toggleGlobalLock');
+      });
+    }
+  });
+});
 
 document.getElementById('btn-end-session').addEventListener('click', () => {
   const entered = prompt('수업을 종료하고 모든 학생 크롬북을 잠급니다.\n교사 PIN을 입력하세요:');
@@ -491,7 +499,7 @@ function renderMonitorGrid() {
 
   grid.innerHTML = '';
   for (const st of state.students) {
-    const isLocked = state.isSessionEnded || state.isGlobalLocked || state.remainingSec <= 0 || st.locked;
+    const isLocked = state.isSessionEnded || st.locked || (!st.overrideUnlock && (state.isGlobalLocked || state.remainingSec <= 0));
     const card = document.createElement('div');
     card.className = 'monitor-card';
     card.innerHTML = `
@@ -508,7 +516,7 @@ function renderMonitorGrid() {
         </div>
         <div class="row" style="gap:4px;">
           <button class="btn btn-xs" style="color:var(--primary);" data-share-live="${escapeHtml(st.id)}">공유</button>
-          <button class="btn btn-xs ${st.locked ? 'btn-danger' : ''}" data-lock-stu="${escapeHtml(st.id)}">${st.locked ? '해제' : '잠금'}</button>
+          <button class="btn btn-xs ${isLocked ? 'btn-danger' : ''}" data-lock-stu="${escapeHtml(st.id)}">${isLocked ? '해제' : '잠금'}</button>
         </div>
       </div>
     `;
@@ -519,7 +527,14 @@ function renderMonitorGrid() {
 document.getElementById('monitor-grid').addEventListener('click', (e) => {
   const lockBtn = e.target.closest('[data-lock-stu]');
   if (lockBtn) {
-    socket.emit('teacher:toggleStudentLock', { studentId: lockBtn.dataset.lockStu });
+    const sid = lockBtn.dataset.lockStu;
+    socket.emit('teacher:toggleStudentLock', { studentId: sid }, (res) => {
+      if (!res || !res.ok) {
+        socket.emit('teacher:join', { roomCode: state.roomCode, pin: state.pin }, (j) => {
+          if (j && j.ok) socket.emit('teacher:toggleStudentLock', { studentId: sid });
+        });
+      }
+    });
     return;
   }
   const shareBtn = e.target.closest('[data-share-live]');

@@ -143,6 +143,13 @@ function serializeRoomForTeacher(room) {
   };
 }
 
+function isStudentEffectivelyLocked(room, st) {
+  if (room.isSessionEnded) return true;
+  if (st && st.locked) return true;
+  if (st && st.overrideUnlock) return false;
+  return room.isGlobalLocked || room.remainingSec <= 0;
+}
+
 function serializeRoomForStudent(room, studentId) {
   const st = room.students.get(studentId);
   const active = getActiveBoard(room);
@@ -153,6 +160,7 @@ function serializeRoomForStudent(room, studentId) {
     isGlobalLocked: room.isGlobalLocked,
     isSessionEnded: room.isSessionEnded,
     isIndividualLocked: st ? Boolean(st.locked) : false,
+    isOverrideUnlocked: st ? Boolean(st.overrideUnlock) : false,
     activeBoardId: active.id,
     activeBoardLabel: active.label,
     doc: active.doc,
@@ -192,7 +200,11 @@ setInterval(() => {
     if (!room.isRunning) continue;
     if (room.remainingSec > 0) {
       room.remainingSec -= 1;
-      if (room.remainingSec === 0) room.isRunning = false;
+      if (room.remainingSec === 0) {
+        room.isRunning = false;
+        for (const st of room.students.values()) st.overrideUnlock = false;
+        broadcastStudentsList(room);
+      }
       broadcastRoomTimer(room);
     }
   }
@@ -207,13 +219,16 @@ app.get('/api/rooms/:roomCode/status', (req, res) => {
   const room = getOrCreateRoom(req.params.roomCode);
   const studentId = req.query.studentId;
   const st = studentId ? room.students.get(studentId) : null;
-  const locked = room.isSessionEnded || room.isGlobalLocked || room.remainingSec <= 0 || Boolean(st && st.locked);
+  const locked = isStudentEffectivelyLocked(room, st);
   res.json({
     roomCode: room.code,
     locked,
     remainingSec: room.remainingSec,
     isRunning: room.isRunning,
+    isGlobalLocked: room.isGlobalLocked,
     isSessionEnded: room.isSessionEnded,
+    isIndividualLocked: st ? Boolean(st.locked) : false,
+    isOverrideUnlocked: st ? Boolean(st.overrideUnlock) : false,
     reason: room.isSessionEnded
       ? '수업이 종료되었습니다.'
       : (st && st.locked)
@@ -314,7 +329,11 @@ io.on('connection', (socket) => {
     if (!room) return;
     room.remainingSec = Math.max(0, room.remainingSec + Number(deltaSec || 0));
     if (room.remainingSec > 0 && room.isSessionEnded) room.isSessionEnded = false;
-    if (room.remainingSec === 0) room.isRunning = false;
+    if (room.remainingSec === 0) {
+      room.isRunning = false;
+      for (const st of room.students.values()) st.overrideUnlock = false;
+      broadcastStudentsList(room);
+    }
     broadcastRoomTimer(room);
   });
 
@@ -328,37 +347,67 @@ io.on('connection', (socket) => {
     }
     if (room.remainingSec <= 0) room.remainingSec = 10;
     room.isGlobalLocked = false;
+    for (const st of room.students.values()) st.overrideUnlock = false;
     room.isRunning = !room.isRunning;
+    broadcastStudentsList(room);
     broadcastRoomTimer(room);
   });
 
-  socket.on('teacher:toggleGlobalLock', () => {
+  socket.on('teacher:toggleGlobalLock', (ack) => {
     const room = requireTeacher();
-    if (!room) return;
+    if (!room) {
+      if (typeof ack === 'function') ack({ ok: false });
+      return;
+    }
     if (room.isSessionEnded || room.isGlobalLocked || room.remainingSec <= 0) {
       room.isSessionEnded = false;
       room.isGlobalLocked = false;
-      for (const st of room.students.values()) st.locked = false;
-      if (room.remainingSec <= 0) room.remainingSec = 30;
+      for (const st of room.students.values()) {
+        st.locked = false;
+        st.overrideUnlock = false;
+      }
+      if (room.remainingSec <= 0) room.remainingSec = 60;
       broadcastStudentsList(room);
       io.to(`room:${room.code}`).emit('student:individualLockAllCleared');
     } else {
       room.isGlobalLocked = true;
       room.isRunning = false;
+      for (const st of room.students.values()) st.overrideUnlock = false;
+      broadcastStudentsList(room);
     }
     broadcastRoomTimer(room);
+    if (typeof ack === 'function') ack({ ok: true });
   });
 
-  socket.on('teacher:toggleStudentLock', ({ studentId }) => {
+  socket.on('teacher:toggleStudentLock', ({ studentId }, ack) => {
     const room = requireTeacher();
-    if (!room) return;
+    if (!room) {
+      if (typeof ack === 'function') ack({ ok: false });
+      return;
+    }
     const st = room.students.get(studentId);
-    if (!st) return;
-    st.locked = !st.locked;
+    if (!st) {
+      if (typeof ack === 'function') ack({ ok: false });
+      return;
+    }
+    const currentlyLocked = isStudentEffectivelyLocked(room, st);
+    if (currentlyLocked) {
+      // Unlock this student even if timer is 0 or global lock is active
+      if (room.isSessionEnded) room.isSessionEnded = false;
+      st.locked = false;
+      st.overrideUnlock = true;
+    } else {
+      st.locked = true;
+      st.overrideUnlock = false;
+    }
     broadcastStudentsList(room);
     if (st.socketId) {
-      io.to(st.socketId).emit('student:individualLock', { locked: st.locked });
+      io.to(st.socketId).emit('student:individualLock', {
+        locked: st.locked,
+        overrideUnlock: st.overrideUnlock
+      });
     }
+    if (typeof ack === 'function') ack({ ok: true });
   });
 
   socket.on('teacher:endSession', ({ pin }, ack) => {
@@ -371,6 +420,8 @@ io.on('connection', (socket) => {
     room.isRunning = false;
     room.isSessionEnded = true;
     room.isGlobalLocked = true;
+    for (const st of room.students.values()) st.overrideUnlock = false;
+    broadcastStudentsList(room);
     broadcastRoomTimer(room);
     if (ack) ack({ ok: true });
   });
