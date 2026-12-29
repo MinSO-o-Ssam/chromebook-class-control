@@ -1,23 +1,22 @@
 const DEFAULT_CONFIG = {
   serverUrl: 'https://chromebook-class-control.onrender.com',
-  roomCode: '4829',
-  autoLaunch: false
+  roomCode: '4829'
 };
 
 let lastLockState = { locked: false, reason: '' };
+let remoteAutoLaunch = false;
 
 async function getConfig() {
   const stored = await chrome.storage.sync.get(DEFAULT_CONFIG);
   return {
     serverUrl: (stored.serverUrl || DEFAULT_CONFIG.serverUrl).replace(/\/+$/, ''),
-    roomCode: (stored.roomCode || DEFAULT_CONFIG.roomCode).trim().toUpperCase(),
-    autoLaunch: stored.autoLaunch === true
+    roomCode: (stored.roomCode || DEFAULT_CONFIG.roomCode).trim().toUpperCase()
   };
 }
 
-async function ensureStudentTabOpen(force = false) {
+async function ensureStudentTabOpen() {
   const cfg = await getConfig();
-  if ((!force && !cfg.autoLaunch) || !cfg.serverUrl) return;
+  if (!cfg.serverUrl) return;
   const targetUrl = `${cfg.serverUrl}/student?room=${encodeURIComponent(cfg.roomCode)}&autolaunch=1`;
   const tabs = await chrome.tabs.query({});
   const existing = tabs.find((t) => t.url && t.url.startsWith(`${cfg.serverUrl}/student`));
@@ -28,7 +27,7 @@ async function ensureStudentTabOpen(force = false) {
   }
 }
 
-async function pollLockStatus() {
+async function pollServerStatus() {
   const cfg = await getConfig();
   if (!cfg.serverUrl) return;
   try {
@@ -38,10 +37,17 @@ async function pollLockStatus() {
     if (!resp.ok) return;
     const data = await resp.json();
     lastLockState = { locked: Boolean(data.locked), reason: data.reason || '' };
+    const nextAutoLaunch = Boolean(data.autoLaunchEnabled);
+
+    // If teacher turned ON remote auto-launch from dashboard, ensure student tab is open
+    if (nextAutoLaunch && !remoteAutoLaunch) {
+      ensureStudentTabOpen();
+    }
+    remoteAutoLaunch = nextAutoLaunch;
+
     const tabs = await chrome.tabs.query({});
     for (const tab of tabs) {
       if (!tab.id || !tab.url || tab.url.startsWith('chrome://')) continue;
-      // The /student page handles its own rich lock screen; lock all other tabs via content script
       const isStudentApp = tab.url.startsWith(`${cfg.serverUrl}/student`);
       chrome.tabs.sendMessage(tab.id, {
         type: 'CLASS_LOCK_STATE',
@@ -54,39 +60,37 @@ async function pollLockStatus() {
   }
 }
 
-// Auto-launch only if explicitly enabled in options
-chrome.runtime.onStartup.addListener(() => {
-  ensureStudentTabOpen(false);
-  pollLockStatus();
+chrome.runtime.onStartup.addListener(async () => {
+  await pollServerStatus();
+  if (remoteAutoLaunch) ensureStudentTabOpen();
 });
 
 chrome.runtime.onInstalled.addListener(() => {
-  ensureStudentTabOpen(false);
   chrome.alarms.create('poll-lock', { periodInMinutes: 0.5 });
+  pollServerStatus();
 });
 
-// Re-open student tab if student tries to close it while autoLaunch is enabled
+// Only prevent closing student tab when teacher enabled remote auto-launch
 chrome.tabs.onRemoved.addListener(async () => {
+  if (!remoteAutoLaunch) return;
   const cfg = await getConfig();
-  if (!cfg.autoLaunch) return;
   const tabs = await chrome.tabs.query({});
   const hasStudent = tabs.some((t) => t.url && t.url.startsWith(`${cfg.serverUrl}/student`));
   if (!hasStudent && tabs.length > 0) {
-    ensureStudentTabOpen(false);
+    ensureStudentTabOpen();
   }
 });
 
-// Toolbar icon opens student tab on demand
+// Clicking toolbar icon always opens student tab manually
 chrome.action.onClicked.addListener(() => {
-  ensureStudentTabOpen(true);
+  ensureStudentTabOpen();
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === 'poll-lock') pollLockStatus();
+  if (alarm.name === 'poll-lock') pollServerStatus();
 });
 
-// Fast 2-second poll while service worker is active
-setInterval(pollLockStatus, 2000);
+setInterval(pollServerStatus, 2500);
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === 'GET_LOCK_STATE') {

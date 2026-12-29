@@ -15,17 +15,13 @@
 <body>
   <div class="card">
     <h2 style="margin:0 0 6px;">크롬북 수업 제어 설정 (교사 전용)</h2>
-    <p style="margin:0; font-size:13px; color:#64748b;">배포된 웹 앱 주소와 수업 코드를 저장합니다. 변경하려면 교사 PIN이 필요합니다.</p>
+    <p style="margin:0; font-size:13px; color:#64748b;">웹 앱 서버 주소와 수업 코드를 저장합니다. 자동 실행 ON/OFF는 교사 대시보드에서 원격으로 제어합니다.</p>
 
-    <label>웹 앱 서버 주소 (예: https://my-class.onrender.com)
-      <input id="serverUrl" type="text" placeholder="https://..." />
+    <label>웹 앱 서버 주소
+      <input id="serverUrl" type="text" placeholder="https://chromebook-class-control.onrender.com" />
     </label>
     <label>수업 코드
       <input id="roomCode" type="text" placeholder="4829" />
-    </label>
-    <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-      <input id="autoLaunch" type="checkbox" />
-      크롬 실행 시 수업 화면 자동 실행 및 닫기 방지 (선택)
     </label>
     <label>교사 PIN (기본값: 1234)
       <input id="pin" type="password" placeholder="교사 PIN 입력" />

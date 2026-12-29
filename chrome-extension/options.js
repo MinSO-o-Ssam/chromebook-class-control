@@ -1,19 +1,16 @@
 const DEFAULT_CONFIG = {
   serverUrl: 'https://chromebook-class-control.onrender.com',
-  roomCode: '4829',
-  autoLaunch: false
+  roomCode: '4829'
 };
 
 chrome.storage.sync.get(DEFAULT_CONFIG, (cfg) => {
   document.getElementById('serverUrl').value = cfg.serverUrl;
   document.getElementById('roomCode').value = cfg.roomCode;
-  document.getElementById('autoLaunch').checked = cfg.autoLaunch === true;
 });
 
 document.getElementById('btnSave').addEventListener('click', async () => {
   const serverUrl = document.getElementById('serverUrl').value.trim().replace(/\/+$/, '');
   const roomCode = document.getElementById('roomCode').value.trim().toUpperCase() || '4829';
-  const autoLaunch = document.getElementById('autoLaunch').checked;
   const pin = document.getElementById('pin').value.trim();
   const msg = document.getElementById('msg');
 
@@ -40,7 +37,7 @@ document.getElementById('btnSave').addEventListener('click', async () => {
     msg.textContent = '서버에 연결할 수 없어 오프라인으로 저장했습니다. 서버 주소를 다시 확인해 주세요.';
   }
 
-  await chrome.storage.sync.set({ serverUrl, roomCode, autoLaunch });
+  await chrome.storage.sync.set({ serverUrl, roomCode });
   msg.style.color = '#16a34a';
-  msg.textContent = '설정이 저장되었습니다! 크롬을 다시 열면 자동으로 수업 화면이 실행됩니다.';
+  msg.textContent = '설정이 저장되었습니다! 자동 실행 여부는 교사 대시보드에서 원격으로 켜고 끌 수 있습니다.';
 });

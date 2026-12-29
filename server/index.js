@@ -88,6 +88,7 @@ function getOrCreateRoom(rawCode) {
       isGlobalLocked: false,
       isSessionEnded: false,
       shareTeacherInk: false,
+      autoLaunchEnabled: false,
       boardSeq: 1,
       boards: [firstBoard],
       activeBoardId: firstBoard.id,
@@ -135,6 +136,7 @@ function serializeRoomForTeacher(room) {
     isGlobalLocked: room.isGlobalLocked,
     isSessionEnded: room.isSessionEnded,
     shareTeacherInk: Boolean(room.shareTeacherInk),
+    autoLaunchEnabled: Boolean(room.autoLaunchEnabled),
     activeBoardId: active.id,
     boards: serializeBoardsSummary(room),
     doc: active.doc,
@@ -227,6 +229,7 @@ app.get('/api/rooms/:roomCode/status', (req, res) => {
   res.json({
     roomCode: room.code,
     locked,
+    autoLaunchEnabled: Boolean(room.autoLaunchEnabled),
     remainingSec: room.remainingSec,
     isRunning: room.isRunning,
     isGlobalLocked: room.isGlobalLocked,

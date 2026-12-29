@@ -11,6 +11,7 @@ const state = {
   isGlobalLocked: false,
   isSessionEnded: false,
   shareTeacherInk: false,
+  autoLaunchEnabled: false,
   activeBoardId: null,
   boards: [],
   doc: { kind: 'blank', title: '빈 화이트보드', url: null, currentPage: 1, totalPages: 1 },
@@ -104,12 +105,29 @@ document.getElementById('btn-share-ink').addEventListener('click', () => {
   socket.emit('teacher:setShareInk', { enabled: !state.shareTeacherInk });
 });
 
+function updateAutoLaunchButton() {
+  const btn = document.getElementById('btn-auto-launch');
+  if (!btn) return;
+  if (state.autoLaunchEnabled) {
+    btn.textContent = '크롬 자동실행: ON';
+    btn.className = 'btn btn-sm btn-primary';
+  } else {
+    btn.textContent = '크롬 자동실행: OFF';
+    btn.className = 'btn btn-sm';
+  }
+}
+
+document.getElementById('btn-auto-launch').addEventListener('click', () => {
+  socket.emit('teacher:setAutoLaunch', { enabled: !state.autoLaunchEnabled });
+});
+
 function applyFullState(s) {
   state.remainingSec = s.remainingSec;
   state.isRunning = s.isRunning;
   state.isGlobalLocked = s.isGlobalLocked;
   state.isSessionEnded = s.isSessionEnded;
   state.shareTeacherInk = Boolean(s.shareTeacherInk);
+  state.autoLaunchEnabled = Boolean(s.autoLaunchEnabled);
   state.activeBoardId = s.activeBoardId;
   state.boards = s.boards || [];
   state.doc = s.doc;
@@ -120,6 +138,7 @@ function applyFullState(s) {
 
   updateTimerUI();
   updateShareInkButton();
+  updateAutoLaunchButton();
   renderBoardTabs();
   renderCurrentDocument();
   renderMonitorGrid();
@@ -175,6 +194,11 @@ socket.on('timer:sync', (t) => {
 socket.on('board:shareInkChanged', ({ shareTeacherInk }) => {
   state.shareTeacherInk = Boolean(shareTeacherInk);
   updateShareInkButton();
+});
+
+socket.on('room:autoLaunchChanged', ({ autoLaunchEnabled }) => {
+  state.autoLaunchEnabled = Boolean(autoLaunchEnabled);
+  updateAutoLaunchButton();
 });
 
 socket.on('board:activated', ({ activeBoardId, boards, doc, shareTeacherInk, teacherStrokesByPage, sharedStudentOverlay }) => {
