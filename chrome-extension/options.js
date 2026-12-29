@@ -1,13 +1,13 @@
 const DEFAULT_CONFIG = {
   serverUrl: 'https://chromebook-class-control.onrender.com',
   roomCode: '4829',
-  autoLaunch: true
+  autoLaunch: false
 };
 
 chrome.storage.sync.get(DEFAULT_CONFIG, (cfg) => {
   document.getElementById('serverUrl').value = cfg.serverUrl;
   document.getElementById('roomCode').value = cfg.roomCode;
-  document.getElementById('autoLaunch').checked = cfg.autoLaunch !== false;
+  document.getElementById('autoLaunch').checked = cfg.autoLaunch === true;
 });
 
 document.getElementById('btnSave').addEventListener('click', async () => {

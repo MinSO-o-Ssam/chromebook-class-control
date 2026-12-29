@@ -1,7 +1,7 @@
 const DEFAULT_CONFIG = {
   serverUrl: 'https://chromebook-class-control.onrender.com',
   roomCode: '4829',
-  autoLaunch: true
+  autoLaunch: false
 };
 
 let lastLockState = { locked: false, reason: '' };
@@ -11,13 +11,13 @@ async function getConfig() {
   return {
     serverUrl: (stored.serverUrl || DEFAULT_CONFIG.serverUrl).replace(/\/+$/, ''),
     roomCode: (stored.roomCode || DEFAULT_CONFIG.roomCode).trim().toUpperCase(),
-    autoLaunch: stored.autoLaunch !== false
+    autoLaunch: stored.autoLaunch === true
   };
 }
 
-async function ensureStudentTabOpen() {
+async function ensureStudentTabOpen(force = false) {
   const cfg = await getConfig();
-  if (!cfg.autoLaunch || !cfg.serverUrl) return;
+  if ((!force && !cfg.autoLaunch) || !cfg.serverUrl) return;
   const targetUrl = `${cfg.serverUrl}/student?room=${encodeURIComponent(cfg.roomCode)}&autolaunch=1`;
   const tabs = await chrome.tabs.query({});
   const existing = tabs.find((t) => t.url && t.url.startsWith(`${cfg.serverUrl}/student`));
@@ -54,15 +54,15 @@ async function pollLockStatus() {
   }
 }
 
-// Auto-launch when Chrome starts or extension installs
+// Auto-launch only if explicitly enabled in options
 chrome.runtime.onStartup.addListener(() => {
-  ensureStudentTabOpen();
+  ensureStudentTabOpen(false);
   pollLockStatus();
 });
 
 chrome.runtime.onInstalled.addListener(() => {
-  ensureStudentTabOpen();
-  chrome.alarms.create('poll-lock', { periodInMinutes: 0.05 }); // ~3s backup alarm
+  ensureStudentTabOpen(false);
+  chrome.alarms.create('poll-lock', { periodInMinutes: 0.5 });
 });
 
 // Re-open student tab if student tries to close it while autoLaunch is enabled
@@ -72,13 +72,13 @@ chrome.tabs.onRemoved.addListener(async () => {
   const tabs = await chrome.tabs.query({});
   const hasStudent = tabs.some((t) => t.url && t.url.startsWith(`${cfg.serverUrl}/student`));
   if (!hasStudent && tabs.length > 0) {
-    ensureStudentTabOpen();
+    ensureStudentTabOpen(false);
   }
 });
 
-// Toolbar icon opens student tab
+// Toolbar icon opens student tab on demand
 chrome.action.onClicked.addListener(() => {
-  ensureStudentTabOpen();
+  ensureStudentTabOpen(true);
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
