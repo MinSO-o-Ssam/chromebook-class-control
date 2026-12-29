@@ -1,5 +1,5 @@
 const DEFAULT_CONFIG = {
-  serverUrl: 'http://localhost:3000',
+  serverUrl: 'https://chromebook-class-control.onrender.com',
   roomCode: '4829',
   autoLaunch: true
 };
