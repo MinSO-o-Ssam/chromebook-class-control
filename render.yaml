@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: chromebook-class-control
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: TEACHER_PIN
+        value: "1234"

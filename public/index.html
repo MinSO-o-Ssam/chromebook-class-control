@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>크롬북·태블릿 수업 제어 시스템</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="container" style="max-width:720px; padding-top:48px;">
+    <div class="card" style="padding:28px;">
+      <div class="row" style="margin-bottom:14px;">
+        <span class="pill pill-primary">Chromebook & Tablet Classroom</span>
+      </div>
+      <h1 style="margin:0 0 8px; font-size:24px;">크롬북·태블릿 수업 제어 & 실시간 판서</h1>
+      <p style="margin:0 0 24px; color:var(--muted); line-height:1.6;">
+        교사 기기(PC·태블릿)에서 학생 크롬북의 사용 시간을 5초~1분 단위로 제어·잠금하고,
+        PDF·PPT·HWP 수업 자료를 그대로 띄워 양방향 터치펜 판서 및 실시간 화면 감시를 할 수 있습니다.
+      </p>
+
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:14px;">
+        <div class="card" style="padding:18px; background:var(--subtle);">
+          <h2 style="margin:0 0 6px; font-size:17px;">교사용 대시보드</h2>
+          <p style="margin:0 0 14px; font-size:13px; color:var(--muted);">
+            시간 제어·잠금, PDF/PPT/HWP 자료 업로드, 실시간 판서 및 학생 화면 감시
+          </p>
+          <a href="/teacher" class="btn btn-primary" style="width:100%; text-decoration:none;">교사 화면으로 입장</a>
+        </div>
+
+        <div class="card" style="padding:18px; background:var(--subtle);">
+          <h2 style="margin:0 0 6px; font-size:17px;">학생 크롬북·태블릿</h2>
+          <p style="margin:0 0 14px; font-size:13px; color:var(--muted);">
+            수업 자료 실시간 수신, 터치펜 필기 답안 제출, 시간 종료 시 자동 잠금
+          </p>
+          <a href="/student?room=4829" class="btn" style="width:100%; text-decoration:none;">학생 화면으로 입장</a>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

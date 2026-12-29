@@ -1,0 +1,551 @@
+import { renderPdfPageToCanvas, renderImageToCanvas, renderBlankBoardToCanvas } from '/pdf-helper.js';
+
+const socket = io();
+
+const state = {
+  roomCode: '4829',
+  pin: '1234',
+  remainingSec: 60,
+  isRunning: false,
+  isGlobalLocked: false,
+  isSessionEnded: false,
+  doc: { kind: 'blank', title: '빈 화이트보드', url: null, currentPage: 1, totalPages: 1 },
+  teacherStrokesByPage: {},
+  sharedStudentOverlay: null,
+  students: [],
+  submissions: [],
+  zoomTarget: null
+};
+
+// Drawing state
+const bgCanvas = document.getElementById('bg-canvas');
+const sharedCanvas = document.getElementById('shared-canvas');
+const inkCanvas = document.getElementById('ink-canvas');
+const inkCtx = inkCanvas.getContext('2d');
+
+let drawing = false;
+let tool = 'pen';
+let color = '#dc2626';
+let currentStroke = null;
+
+// ==================== LOGIN ====================
+document.getElementById('btn-login').addEventListener('click', joinAsTeacher);
+document.getElementById('login-pin').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') joinAsTeacher();
+});
+
+function joinAsTeacher() {
+  const roomCode = document.getElementById('login-room').value.trim().toUpperCase() || '4829';
+  const pin = document.getElementById('login-pin').value.trim();
+  const errEl = document.getElementById('login-error');
+  errEl.classList.add('hidden');
+
+  socket.emit('teacher:join', { roomCode, pin }, (res) => {
+    if (!res || !res.ok) {
+      errEl.textContent = (res && res.error) || '입장에 실패했습니다.';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    state.roomCode = roomCode;
+    state.pin = pin;
+    applyFullState(res.state);
+    document.getElementById('login-overlay').classList.add('hidden');
+    document.getElementById('app').classList.remove('hidden');
+    document.getElementById('room-badge').textContent = `수업 코드: ${state.roomCode}`;
+  });
+}
+
+function applyFullState(s) {
+  state.remainingSec = s.remainingSec;
+  state.isRunning = s.isRunning;
+  state.isGlobalLocked = s.isGlobalLocked;
+  state.isSessionEnded = s.isSessionEnded;
+  state.doc = s.doc;
+  state.teacherStrokesByPage = s.teacherStrokesByPage || {};
+  state.sharedStudentOverlay = s.sharedStudentOverlay || null;
+  state.students = s.students || [];
+  state.submissions = s.submissions || [];
+
+  updateTimerUI();
+  renderCurrentDocument();
+  renderSharedOverlay();
+  redrawInk();
+  renderMonitorGrid();
+  renderSubmissionsGrid();
+}
+
+// ==================== SOCKET EVENTS ====================
+socket.on('timer:sync', (t) => {
+  state.remainingSec = t.remainingSec;
+  state.isRunning = t.isRunning;
+  state.isGlobalLocked = t.isGlobalLocked;
+  state.isSessionEnded = t.isSessionEnded;
+  updateTimerUI();
+  renderMonitorGrid();
+});
+
+socket.on('doc:updated', ({ doc, teacherStrokesByPage, sharedStudentOverlay }) => {
+  state.doc = doc;
+  state.teacherStrokesByPage = teacherStrokesByPage || {};
+  state.sharedStudentOverlay = sharedStudentOverlay || null;
+  renderCurrentDocument();
+  renderSharedOverlay();
+  redrawInk();
+});
+
+socket.on('doc:pageChanged', ({ currentPage, totalPages }) => {
+  state.doc.currentPage = currentPage;
+  state.doc.totalPages = totalPages;
+  state.sharedStudentOverlay = null;
+  renderCurrentDocument();
+  renderSharedOverlay();
+  redrawInk();
+});
+
+socket.on('teacher:strokesReplaced', ({ page, strokes }) => {
+  state.teacherStrokesByPage[String(page)] = strokes;
+  redrawInk();
+});
+
+socket.on('board:sharedOverlay', (overlay) => {
+  state.sharedStudentOverlay = overlay;
+  renderSharedOverlay();
+});
+
+socket.on('students:list', (list) => {
+  state.students = list || [];
+  renderMonitorGrid();
+});
+
+socket.on('student:previewUpdated', ({ studentId, imageData, inkOnlyData, lastUpdated }) => {
+  const st = state.students.find((x) => x.id === studentId);
+  if (st) {
+    st.lastPreview = imageData;
+    st.lastInkOnly = inkOnlyData;
+    st.lastUpdated = lastUpdated;
+    const img = document.getElementById(`thumb-img-${CSS.escape(studentId)}`);
+    if (img) img.src = imageData;
+    if (state.zoomTarget && state.zoomTarget.type === 'live' && state.zoomTarget.studentId === studentId) {
+      document.getElementById('zoom-img').src = imageData;
+    }
+  }
+});
+
+socket.on('submission:new', (sub) => {
+  state.submissions.unshift(sub);
+  renderSubmissionsGrid();
+});
+
+// ==================== TIMER & CONTROLS ====================
+function formatTime(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function updateTimerUI() {
+  document.getElementById('timer-display').textContent = formatTime(state.remainingSec);
+  const pill = document.getElementById('status-pill');
+  const startBtn = document.getElementById('btn-start-pause');
+  const lockBtn = document.getElementById('btn-global-lock');
+
+  if (state.isSessionEnded) {
+    pill.textContent = '수업 종료됨';
+    pill.className = 'pill pill-danger';
+    startBtn.textContent = '다시 시작';
+    lockBtn.textContent = '전체 잠금 해제';
+  } else if (state.isGlobalLocked || state.remainingSec <= 0) {
+    pill.textContent = state.remainingSec <= 0 ? '시간 종료 (잠김)' : '전체 잠김';
+    pill.className = 'pill pill-danger';
+    startBtn.textContent = '시작';
+    lockBtn.textContent = '전체 잠금 해제';
+  } else if (state.isRunning) {
+    pill.textContent = '사용 활성화 중';
+    pill.className = 'pill pill-success';
+    startBtn.textContent = '일시정지';
+    lockBtn.textContent = '전체 즉시 잠금';
+  } else {
+    pill.textContent = '대기 / 일시정지';
+    pill.className = 'pill pill-warning';
+    startBtn.textContent = '시작';
+    lockBtn.textContent = '전체 즉시 잠금';
+  }
+}
+
+document.querySelectorAll('[data-delta]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    socket.emit('teacher:adjustTime', { deltaSec: Number(btn.dataset.delta) });
+  });
+});
+document.getElementById('btn-start-pause').addEventListener('click', () => socket.emit('teacher:toggleTimer'));
+document.getElementById('btn-global-lock').addEventListener('click', () => socket.emit('teacher:toggleGlobalLock'));
+
+document.getElementById('btn-end-session').addEventListener('click', () => {
+  const entered = prompt('수업을 종료하고 모든 학생 크롬북을 잠급니다.\n교사 PIN을 입력하세요:');
+  if (entered === null) return;
+  socket.emit('teacher:endSession', { pin: entered }, (res) => {
+    if (!res || !res.ok) alert((res && res.error) || 'PIN이 올바르지 않습니다.');
+  });
+});
+
+document.getElementById('btn-copy-link').addEventListener('click', async () => {
+  const url = `${window.location.origin}/student?room=${encodeURIComponent(state.roomCode)}`;
+  try {
+    await navigator.clipboard.writeText(url);
+    alert(`학생 접속 링크가 복사되었습니다:\n${url}`);
+  } catch {
+    prompt('학생 크롬북·태블릿에서 아래 주소로 접속하세요:', url);
+  }
+});
+
+// ==================== DOCUMENT UPLOAD & RENDERING ====================
+document.getElementById('doc-upload').addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  const statusEl = document.getElementById('upload-status');
+  statusEl.textContent = '업로드 및 문서 변환 중...';
+  const fd = new FormData();
+  fd.append('file', file);
+
+  try {
+    const resp = await fetch(`/api/rooms/${encodeURIComponent(state.roomCode)}/upload`, {
+      method: 'POST',
+      headers: { 'X-Teacher-Pin': state.pin },
+      body: fd
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || '업로드 실패');
+    statusEl.textContent = '학생 화면에 공유 완료!';
+    setTimeout(() => { statusEl.textContent = ''; }, 3000);
+  } catch (err) {
+    statusEl.textContent = '';
+    alert(err.message);
+  } finally {
+    e.target.value = '';
+  }
+});
+
+document.getElementById('btn-blank-board').addEventListener('click', () => socket.emit('teacher:setBlankBoard'));
+document.getElementById('btn-prev-page').addEventListener('click', () => {
+  if (state.doc.currentPage > 1) {
+    socket.emit('teacher:setPage', { page: state.doc.currentPage - 1, totalPages: state.doc.totalPages });
+  }
+});
+document.getElementById('btn-next-page').addEventListener('click', () => {
+  if (state.doc.currentPage < state.doc.totalPages) {
+    socket.emit('teacher:setPage', { page: state.doc.currentPage + 1, totalPages: state.doc.totalPages });
+  }
+});
+
+async function renderCurrentDocument() {
+  const { kind, url, currentPage, title } = state.doc;
+  document.getElementById('doc-title').textContent = `현재 자료: ${title}`;
+
+  try {
+    if (kind === 'pdf' && url) {
+      const total = await renderPdfPageToCanvas(url, currentPage, bgCanvas);
+      if (total !== state.doc.totalPages) {
+        state.doc.totalPages = total;
+        socket.emit('teacher:setPage', { page: state.doc.currentPage, totalPages: total });
+      }
+    } else if (kind === 'image' && url) {
+      await renderImageToCanvas(url, bgCanvas);
+      state.doc.totalPages = 1;
+    } else {
+      renderBlankBoardToCanvas(bgCanvas);
+      state.doc.totalPages = 1;
+    }
+  } catch (err) {
+    console.error('Document render error:', err);
+    renderBlankBoardToCanvas(bgCanvas);
+  }
+
+  document.getElementById('page-indicator').textContent = `${state.doc.currentPage} / ${state.doc.totalPages} 쪽`;
+  document.getElementById('btn-prev-page').disabled = state.doc.currentPage <= 1;
+  document.getElementById('btn-next-page').disabled = state.doc.currentPage >= state.doc.totalPages;
+}
+
+function renderSharedOverlay() {
+  const sCtx = sharedCanvas.getContext('2d');
+  sCtx.clearRect(0, 0, sharedCanvas.width, sharedCanvas.height);
+  const banner = document.getElementById('shared-banner');
+  if (!state.sharedStudentOverlay || !state.sharedStudentOverlay.imageData) {
+    banner.classList.add('hidden');
+    return;
+  }
+  banner.classList.remove('hidden');
+  document.getElementById('shared-banner-text').textContent =
+    `${state.sharedStudentOverlay.studentName} 학생의 필기를 전체 화면에 공유 중입니다.`;
+  const img = new Image();
+  img.onload = () => {
+    sCtx.clearRect(0, 0, sharedCanvas.width, sharedCanvas.height);
+    sCtx.drawImage(img, 0, 0, sharedCanvas.width, sharedCanvas.height);
+  };
+  img.src = state.sharedStudentOverlay.imageData;
+}
+
+document.getElementById('btn-stop-share-student').addEventListener('click', () => {
+  socket.emit('teacher:shareStudentOverlay', { imageData: null });
+});
+
+// ==================== TEACHER WHITEBOARD INK ====================
+document.getElementById('teacher-tools').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-tool]');
+  if (!btn) return;
+  tool = btn.dataset.tool;
+  if (btn.dataset.color) color = btn.dataset.color;
+  document.querySelectorAll('#teacher-tools .swatch, #teacher-tools button').forEach((el) => {
+    el.classList.remove('active', 'btn-primary');
+  });
+  if (btn.classList.contains('swatch')) btn.classList.add('active');
+  else btn.classList.add('btn-primary');
+});
+
+document.getElementById('btn-undo').addEventListener('click', () => {
+  socket.emit('teacher:undoStroke', { page: state.doc.currentPage });
+});
+document.getElementById('btn-clear-ink').addEventListener('click', () => {
+  socket.emit('teacher:clearStrokes', { page: state.doc.currentPage });
+});
+
+function getPageStrokes() {
+  const key = String(state.doc.currentPage);
+  if (!state.teacherStrokesByPage[key]) state.teacherStrokesByPage[key] = [];
+  return state.teacherStrokesByPage[key];
+}
+
+function drawStroke(ctx, s) {
+  if (!s.points || !s.points.length) return;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  if (s.tool === 'eraser') {
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.strokeStyle = 'rgba(0,0,0,1)';
+    ctx.lineWidth = s.width * 4;
+  } else if (s.tool === 'highlighter') {
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = s.width * 5;
+  } else {
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = s.width;
+  }
+  ctx.beginPath();
+  ctx.moveTo(s.points[0].x, s.points[0].y);
+  if (s.points.length === 1) ctx.lineTo(s.points[0].x + 0.1, s.points[0].y + 0.1);
+  else for (let i = 1; i < s.points.length; i++) ctx.lineTo(s.points[i].x, s.points[i].y);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function redrawInk() {
+  inkCtx.clearRect(0, 0, inkCanvas.width, inkCanvas.height);
+  for (const s of getPageStrokes()) drawStroke(inkCtx, s);
+  if (currentStroke) drawStroke(inkCtx, currentStroke);
+}
+
+function getPos(e) {
+  const rect = inkCanvas.getBoundingClientRect();
+  return {
+    x: (e.clientX - rect.left) * (inkCanvas.width / rect.width),
+    y: (e.clientY - rect.top) * (inkCanvas.height / rect.height)
+  };
+}
+
+inkCanvas.addEventListener('pointerdown', (e) => {
+  inkCanvas.setPointerCapture(e.pointerId);
+  drawing = true;
+  currentStroke = {
+    tool,
+    color,
+    width: Number(document.getElementById('pen-width').value || 4),
+    points: [getPos(e)]
+  };
+  redrawInk();
+});
+
+inkCanvas.addEventListener('pointermove', (e) => {
+  if (!drawing || !currentStroke) return;
+  currentStroke.points.push(getPos(e));
+  redrawInk();
+});
+
+function finishStroke() {
+  if (!drawing || !currentStroke) return;
+  drawing = false;
+  const finished = currentStroke;
+  currentStroke = null;
+  getPageStrokes().push(finished);
+  redrawInk();
+  socket.emit('teacher:stroke', { page: state.doc.currentPage, stroke: finished });
+}
+inkCanvas.addEventListener('pointerup', finishStroke);
+inkCanvas.addEventListener('pointercancel', finishStroke);
+
+// ==================== MONITORING GRID & SUBMISSIONS ====================
+document.getElementById('tab-monitor').addEventListener('click', () => {
+  document.getElementById('tab-monitor').className = 'btn btn-sm btn-primary';
+  document.getElementById('tab-submissions').className = 'btn btn-sm';
+  document.getElementById('monitor-grid').classList.remove('hidden');
+  document.getElementById('submissions-grid').classList.add('hidden');
+});
+
+document.getElementById('tab-submissions').addEventListener('click', () => {
+  document.getElementById('tab-submissions').className = 'btn btn-sm btn-primary';
+  document.getElementById('tab-monitor').className = 'btn btn-sm';
+  document.getElementById('submissions-grid').classList.remove('hidden');
+  document.getElementById('monitor-grid').classList.add('hidden');
+});
+
+function escapeHtml(str) {
+  return String(str || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function renderMonitorGrid() {
+  const onlineCount = state.students.filter((s) => s.online).length;
+  document.getElementById('conn-count').textContent = `학생 ${onlineCount}명 접속`;
+  const grid = document.getElementById('monitor-grid');
+
+  if (!state.students.length) {
+    grid.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:32px 12px; color:var(--muted); font-size:13px;">아직 접속한 학생 크롬북·태블릿이 없습니다.<br />상단의 <strong>[학생 접속 링크 복사]</strong>로 학생 기기에서 입장하면 실시간 화면이 여기에 나타납니다.</div>`;
+    return;
+  }
+
+  grid.innerHTML = '';
+  for (const st of state.students) {
+    const isLocked = state.isSessionEnded || state.isGlobalLocked || state.remainingSec <= 0 || st.locked;
+    const card = document.createElement('div');
+    card.className = 'monitor-card';
+    card.innerHTML = `
+      <div class="monitor-thumb" data-zoom-live="${escapeHtml(st.id)}">
+        <img id="thumb-img-${escapeHtml(st.id)}" src="${st.lastPreview || ''}" alt="${escapeHtml(st.name)}" />
+        ${isLocked ? '<div class="monitor-lock-tag">🔒 화면 잠김</div>' : ''}
+      </div>
+      <div class="row between" style="padding:7px 9px; font-size:12px;">
+        <div style="min-width:0;">
+          <div style="font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+            ${st.online ? '🟢' : '⚪'} ${escapeHtml(st.name)}
+          </div>
+          <div style="font-size:11px; color:var(--muted);">${escapeHtml(st.device)}</div>
+        </div>
+        <div class="row" style="gap:4px;">
+          <button class="btn btn-xs" style="color:var(--primary);" data-share-live="${escapeHtml(st.id)}">공유</button>
+          <button class="btn btn-xs ${st.locked ? 'btn-danger' : ''}" data-lock-stu="${escapeHtml(st.id)}">${st.locked ? '해제' : '잠금'}</button>
+        </div>
+      </div>
+    `;
+    grid.appendChild(card);
+  }
+}
+
+document.getElementById('monitor-grid').addEventListener('click', (e) => {
+  const lockBtn = e.target.closest('[data-lock-stu]');
+  if (lockBtn) {
+    socket.emit('teacher:toggleStudentLock', { studentId: lockBtn.dataset.lockStu });
+    return;
+  }
+  const shareBtn = e.target.closest('[data-share-live]');
+  if (shareBtn) {
+    const st = state.students.find((x) => x.id === shareBtn.dataset.shareLive);
+    if (st && (st.lastInkOnly || st.lastPreview)) {
+      socket.emit('teacher:shareStudentOverlay', {
+        studentName: st.name,
+        page: state.doc.currentPage,
+        imageData: st.lastInkOnly || st.lastPreview
+      });
+    }
+    return;
+  }
+  const zoomEl = e.target.closest('[data-zoom-live]');
+  if (zoomEl) {
+    const st = state.students.find((x) => x.id === zoomEl.dataset.zoomLive);
+    if (!st || !st.lastPreview) return;
+    state.zoomTarget = { type: 'live', studentId: st.id };
+    document.getElementById('zoom-title').textContent = `${st.name} · 실시간 화면 감시`;
+    document.getElementById('zoom-sub').textContent = `${st.device} · 실시간 중계 중`;
+    document.getElementById('zoom-img').src = st.lastPreview;
+    document.getElementById('zoom-modal').classList.remove('hidden');
+  }
+});
+
+function renderSubmissionsGrid() {
+  document.getElementById('sub-count').textContent = state.submissions.length;
+  const grid = document.getElementById('submissions-grid');
+  if (!state.submissions.length) {
+    grid.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:32px 12px; color:var(--muted); font-size:13px;">아직 제출된 터치펜 필기 응답이 없습니다.</div>`;
+    return;
+  }
+  grid.innerHTML = '';
+  state.submissions.forEach((sub, idx) => {
+    const card = document.createElement('div');
+    card.className = 'monitor-card';
+    card.innerHTML = `
+      <div class="monitor-thumb" data-zoom-sub="${idx}">
+        <img src="${sub.imageData}" alt="${escapeHtml(sub.studentName)}" />
+      </div>
+      <div class="row between" style="padding:7px 9px; font-size:12px;">
+        <div style="min-width:0;">
+          <div style="font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(sub.studentName)}</div>
+          <div style="font-size:11px; color:var(--muted);">${escapeHtml(sub.docTitle)} (${sub.page}쪽) · ${sub.time}</div>
+        </div>
+        <button class="btn btn-xs" style="color:var(--primary);" data-share-sub="${idx}">공유</button>
+      </div>
+    `;
+    grid.appendChild(card);
+  });
+}
+
+document.getElementById('submissions-grid').addEventListener('click', (e) => {
+  const shareBtn = e.target.closest('[data-share-sub]');
+  if (shareBtn) {
+    const sub = state.submissions[Number(shareBtn.dataset.shareSub)];
+    if (sub) {
+      socket.emit('teacher:shareStudentOverlay', {
+        studentName: sub.studentName,
+        page: sub.page,
+        imageData: sub.inkOnlyData || sub.imageData
+      });
+    }
+    return;
+  }
+  const zoomEl = e.target.closest('[data-zoom-sub]');
+  if (zoomEl) {
+    const idx = Number(zoomEl.dataset.zoomSub);
+    const sub = state.submissions[idx];
+    if (!sub) return;
+    state.zoomTarget = { type: 'sub', idx };
+    document.getElementById('zoom-title').textContent = `${sub.studentName} · 제출된 필기 답안`;
+    document.getElementById('zoom-sub').textContent = `${sub.docTitle} (${sub.page}쪽) · ${sub.time}`;
+    document.getElementById('zoom-img').src = sub.imageData;
+    document.getElementById('zoom-modal').classList.remove('hidden');
+  }
+});
+
+document.getElementById('btn-zoom-close').addEventListener('click', () => {
+  document.getElementById('zoom-modal').classList.add('hidden');
+  state.zoomTarget = null;
+});
+document.getElementById('btn-zoom-share').addEventListener('click', () => {
+  if (!state.zoomTarget) return;
+  if (state.zoomTarget.type === 'live') {
+    const st = state.students.find((x) => x.id === state.zoomTarget.studentId);
+    if (st && (st.lastInkOnly || st.lastPreview)) {
+      socket.emit('teacher:shareStudentOverlay', {
+        studentName: st.name,
+        page: state.doc.currentPage,
+        imageData: st.lastInkOnly || st.lastPreview
+      });
+    }
+  } else if (state.zoomTarget.type === 'sub') {
+    const sub = state.submissions[state.zoomTarget.idx];
+    if (sub) {
+      socket.emit('teacher:shareStudentOverlay', {
+        studentName: sub.studentName,
+        page: sub.page,
+        imageData: sub.inkOnlyData || sub.imageData
+      });
+    }
+  }
+  document.getElementById('zoom-modal').classList.add('hidden');
+});

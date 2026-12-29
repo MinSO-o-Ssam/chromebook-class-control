@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>교사용 대시보드 · 크롬북 수업 제어</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Teacher Login Overlay -->
+  <div id="login-overlay" class="overlay">
+    <div class="card stack" style="width:100%; max-width:380px; padding:22px;">
+      <h2 style="margin:0; font-size:18px;">교사 대시보드 입장</h2>
+      <p style="margin:0; font-size:13px; color:var(--muted);">
+        수업 코드와 교사 PIN(기본값: <code>1234</code>)을 입력하세요.
+      </p>
+      <label class="stack" style="gap:4px; font-size:12px; color:var(--muted);">
+        수업 코드 (학생 접속 코드)
+        <input id="login-room" class="input" type="text" value="4829" />
+      </label>
+      <label class="stack" style="gap:4px; font-size:12px; color:var(--muted);">
+        교사 PIN (종료·잠금 해제 권한)
+        <input id="login-pin" class="input" type="password" value="1234" />
+      </label>
+      <div id="login-error" class="hidden" style="color:var(--danger); font-size:12px;"></div>
+      <button id="btn-login" class="btn btn-primary" style="width:100%;">대시보드 열기</button>
+    </div>
+  </div>
+
+  <!-- Main Teacher Dashboard -->
+  <div id="app" class="container stack hidden">
+    <!-- Header -->
+    <header class="card row between" style="padding:12px 16px;">
+      <div class="row">
+        <strong style="font-size:16px;">교사 대시보드</strong>
+        <span id="room-badge" class="pill pill-primary">수업 코드: 4829</span>
+        <span id="conn-count" class="pill pill-success">학생 0명 접속</span>
+      </div>
+      <div class="row">
+        <button id="btn-copy-link" class="btn btn-sm">학생 접속 링크 복사</button>
+        <button id="btn-end-session" class="btn btn-sm btn-danger">수업 종료 (교사 전용)</button>
+      </div>
+    </header>
+
+    <!-- Timer & Global Lock Control -->
+    <section class="card stack" style="padding:14px 16px;">
+      <div class="row between">
+        <div class="row" style="gap:12px;">
+          <span style="font-size:12px; color:var(--muted);">남은 사용 시간</span>
+          <span id="timer-display" class="timer-readout" style="font-size:28px;">01:00</span>
+          <span id="status-pill" class="pill pill-warning">대기 / 일시정지</span>
+        </div>
+        <div class="row">
+          <button id="btn-start-pause" class="btn btn-primary">시작</button>
+          <button id="btn-global-lock" class="btn">전체 즉시 잠금</button>
+        </div>
+      </div>
+
+      <div class="time-grid">
+        <button class="btn btn-sm btn-danger" data-delta="-60">-1분</button>
+        <button class="btn btn-sm btn-danger" data-delta="-30">-30초</button>
+        <button class="btn btn-sm btn-danger" data-delta="-10">-10초</button>
+        <button class="btn btn-sm btn-danger" data-delta="-5">-5초</button>
+        <button class="btn btn-sm" style="color:var(--primary);" data-delta="5">+5초</button>
+        <button class="btn btn-sm" style="color:var(--primary);" data-delta="10">+10초</button>
+        <button class="btn btn-sm" style="color:var(--primary);" data-delta="30">+30초</button>
+        <button class="btn btn-sm" style="color:var(--primary);" data-delta="60">+1분</button>
+      </div>
+    </section>
+
+    <!-- Main Split: Left (Lesson Material + Whiteboard) / Right (Live Monitoring + Submissions) -->
+    <div class="main-split">
+      <!-- LEFT: DOCUMENT + WHITEBOARD -->
+      <section class="card stack" style="padding:14px 16px;">
+        <!-- File Upload & Page Nav -->
+        <div class="row between" style="padding-bottom:10px; border-bottom:1px solid var(--border);">
+          <div class="row">
+            <label class="btn btn-primary btn-sm" style="cursor:pointer;">
+              파일 열기 (PDF · PPT · HWP · 이미지)
+              <input id="doc-upload" type="file" accept=".pdf,.ppt,.pptx,.hwp,.hwpx,image/*" class="hidden" />
+            </label>
+            <button id="btn-blank-board" class="btn btn-sm">빈 화이트보드</button>
+          </div>
+          <div class="row">
+            <button id="btn-prev-page" class="btn btn-sm">◀ 이전 쪽</button>
+            <span id="page-indicator" class="pill pill-muted timer-readout">1 / 1 쪽</span>
+            <button id="btn-next-page" class="btn btn-sm">다음 쪽 ▶</button>
+          </div>
+        </div>
+
+        <div class="row between" style="font-size:12px;">
+          <span id="doc-title" style="font-weight:600; color:var(--primary);">현재 자료: 빈 화이트보드</span>
+          <span id="upload-status" style="color:var(--muted);"></span>
+        </div>
+
+        <!-- Pen Toolbar -->
+        <div class="row between" style="background:var(--subtle); padding:8px 10px; border-radius:8px; border:1px solid var(--border);">
+          <div class="row" id="teacher-tools">
+            <span style="font-size:12px; color:var(--muted);">판서펜:</span>
+            <button class="swatch active" data-tool="pen" data-color="#dc2626" style="background:#dc2626;" title="빨강"></button>
+            <button class="swatch" data-tool="pen" data-color="#2563eb" style="background:#2563eb;" title="파랑"></button>
+            <button class="swatch" data-tool="pen" data-color="#0f172a" style="background:#0f172a;" title="검정"></button>
+            <button class="swatch" data-tool="pen" data-color="#16a34a" style="background:#16a34a;" title="초록"></button>
+            <button class="btn btn-xs" data-tool="highlighter" data-color="rgba(250,204,21,0.45)" style="background:#fde047; color:#0f172a;">형광펜</button>
+            <button class="btn btn-xs" data-tool="eraser">지우개</button>
+          </div>
+          <div class="row">
+            <span style="font-size:12px; color:var(--muted);">굵기</span>
+            <input id="pen-width" type="range" min="2" max="14" value="4" style="width:75px;" />
+            <button id="btn-undo" class="btn btn-xs">실행취소</button>
+            <button id="btn-clear-ink" class="btn btn-xs btn-danger">현재 쪽 지우기</button>
+          </div>
+        </div>
+
+        <div id="shared-banner" class="row between hidden" style="background:#eff6ff; border:1px solid #bfdbfe; padding:6px 10px; border-radius:8px; font-size:12px;">
+          <span id="shared-banner-text" style="color:#1d4ed8; font-weight:600;"></span>
+          <button id="btn-stop-share-student" class="btn btn-xs">학생 필기 내리기</button>
+        </div>
+
+        <!-- Layered Whiteboard Canvas -->
+        <div class="board-wrap">
+          <canvas id="bg-canvas" width="1280" height="720"></canvas>
+          <canvas id="shared-canvas" width="1280" height="720"></canvas>
+          <canvas id="ink-canvas" width="1280" height="720" class="draw-canvas"></canvas>
+        </div>
+      </section>
+
+      <!-- RIGHT: LIVE STUDENT MONITORING & SUBMISSIONS -->
+      <section class="card stack" style="padding:14px 16px;">
+        <div class="row between" style="padding-bottom:8px; border-bottom:1px solid var(--border);">
+          <div class="row">
+            <button id="tab-monitor" class="btn btn-sm btn-primary">실시간 학생 화면 감시</button>
+            <button id="tab-submissions" class="btn btn-sm">제출된 필기 (<span id="sub-count">0</span>)</button>
+          </div>
+          <span style="font-size:11px; color:var(--muted);">실시간 동기화</span>
+        </div>
+
+        <div id="monitor-grid" class="monitor-grid">
+          <div style="grid-column:1/-1; text-align:center; padding:32px 12px; color:var(--muted); font-size:13px;">
+            아직 접속한 학생 크롬북·태블릿이 없습니다.<br />
+            상단의 <strong>[학생 접속 링크 복사]</strong>로 학생 기기에서 입장하면 실시간 화면이 여기에 나타납니다.
+          </div>
+        </div>
+
+        <div id="submissions-grid" class="monitor-grid hidden">
+          <div style="grid-column:1/-1; text-align:center; padding:32px 12px; color:var(--muted); font-size:13px;">
+            아직 제출된 터치펜 필기 응답이 없습니다.
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Zoom / Share Modal -->
+  <div id="zoom-modal" class="overlay hidden">
+    <div class="card stack" style="width:100%; max-width:900px; overflow:hidden; padding:0;">
+      <div class="row between" style="padding:12px 16px; border-bottom:1px solid var(--border);">
+        <div>
+          <strong id="zoom-title">학생 화면 확대</strong>
+          <div id="zoom-sub" style="font-size:12px; color:var(--muted);"></div>
+        </div>
+        <div class="row">
+          <button id="btn-zoom-share" class="btn btn-sm btn-primary">전체 학생 화면에 이 필기 공유</button>
+          <button id="btn-zoom-close" class="btn btn-sm">닫기</button>
+        </div>
+      </div>
+      <div style="padding:14px; background:#fff;">
+        <img id="zoom-img" src="" alt="학생 화면" style="width:100%; height:auto; max-height:70vh; object-fit:contain; display:block; border:1px solid var(--border); border-radius:8px;" />
+      </div>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script type="module" src="/teacher.js"></script>
+</body>
+</html>

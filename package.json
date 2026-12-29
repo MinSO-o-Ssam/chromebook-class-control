@@ -1,0 +1,19 @@
+{
+  "name": "chromebook-class-control",
+  "version": "1.0.0",
+  "description": "Chromebook & Tablet classroom time control, PDF/PPT/HWP whiteboard sharing, and live student screen monitoring",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "multer": "^1.4.5-lts.1",
+    "pdfjs-dist": "^4.10.38",
+    "socket.io": "^4.8.1"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
