@@ -1,4 +1,5 @@
 import { renderPdfPageToCanvas, renderImageToCanvas, renderBlankBoardToCanvas } from '/pdf-helper.js';
+import { createZoomController, drawNormalizedStroke } from '/board-zoom.js';
 
 const socket = io();
 const params = new URLSearchParams(window.location.search);
@@ -28,6 +29,19 @@ const teacherInkCanvas = document.getElementById('teacher-ink-canvas');
 const teacherInkCtx = teacherInkCanvas.getContext('2d');
 const studentInkCanvas = document.getElementById('student-ink-canvas');
 const studentInkCtx = studentInkCanvas.getContext('2d');
+
+const zoomCtrl = createZoomController({
+  viewportEl: document.getElementById('stu-board-viewport'),
+  stageEl: document.getElementById('stu-board-stage'),
+  zoomLabelEl: document.getElementById('btn-stu-zoom-reset'),
+  sectionEl: document.getElementById('student-board-section'),
+  fullscreenBtnEl: document.getElementById('btn-stu-fullscreen')
+});
+
+document.getElementById('btn-stu-zoom-in').addEventListener('click', () => zoomCtrl.zoomBy(0.25));
+document.getElementById('btn-stu-zoom-out').addEventListener('click', () => zoomCtrl.zoomBy(-0.25));
+document.getElementById('btn-stu-zoom-reset').addEventListener('click', () => zoomCtrl.resetZoom());
+document.getElementById('btn-stu-fullscreen').addEventListener('click', () => zoomCtrl.toggleFullscreen());
 
 let drawing = false;
 let tool = 'pen';
@@ -86,9 +100,6 @@ function joinClass() {
 
     updateLockAndTimerUI();
     renderCurrentDocument().then(() => {
-      renderSharedOverlay();
-      redrawTeacherInk();
-      redrawStudentInk();
       sendLivePreviewNow();
     });
   });
@@ -129,24 +140,14 @@ socket.on('doc:updated', ({ doc, teacherStrokesByPage, sharedStudentOverlay }) =
   state.doc = doc;
   state.teacherStrokesByPage = teacherStrokesByPage || {};
   state.sharedStudentOverlay = sharedStudentOverlay || null;
-  renderCurrentDocument().then(() => {
-    renderSharedOverlay();
-    redrawTeacherInk();
-    redrawStudentInk();
-    sendLivePreviewNow();
-  });
+  renderCurrentDocument().then(() => sendLivePreviewNow());
 });
 
 socket.on('doc:pageChanged', ({ currentPage, totalPages }) => {
   state.doc.currentPage = currentPage;
   state.doc.totalPages = totalPages;
   state.sharedStudentOverlay = null;
-  renderCurrentDocument().then(() => {
-    renderSharedOverlay();
-    redrawTeacherInk();
-    redrawStudentInk();
-    sendLivePreviewNow();
-  });
+  renderCurrentDocument().then(() => sendLivePreviewNow());
 });
 
 socket.on('teacher:stroke', ({ page, stroke }) => {
@@ -221,7 +222,6 @@ function showBlockedFeedback() {
   blockMsgTimer = setTimeout(() => { el.textContent = ''; }, 1600);
 }
 
-// Capture-phase keyboard & context-menu blocking when locked
 ['keydown', 'keyup', 'keypress'].forEach((evt) => {
   window.addEventListener(evt, (e) => {
     if (state.joined && isLocked()) {
@@ -255,23 +255,39 @@ document.getElementById('btn-teacher-pin-unlock').addEventListener('click', () =
 });
 
 // ==================== DOCUMENT & LAYER RENDERING ====================
+function syncOverlayCanvasDimensions(w, h) {
+  [sharedCanvas, teacherInkCanvas, studentInkCanvas].forEach((c) => {
+    if (c.width !== w || c.height !== h) {
+      c.width = w;
+      c.height = h;
+    }
+  });
+  zoomCtrl.setDocumentSize(w, h);
+}
+
 async function renderCurrentDocument() {
   const { kind, url, currentPage, totalPages, title } = state.doc;
   document.getElementById('stu-doc-title').textContent = `수업 자료: ${title} (${currentPage} / ${totalPages} 쪽)`;
   try {
+    let info;
     if (kind === 'pdf' && url) {
-      const numPages = await renderPdfPageToCanvas(url, currentPage, bgCanvas);
-      state.doc.totalPages = numPages;
-      document.getElementById('stu-doc-title').textContent = `수업 자료: ${title} (${currentPage} / ${numPages} 쪽)`;
+      info = await renderPdfPageToCanvas(url, currentPage, bgCanvas);
+      state.doc.totalPages = info.numPages;
+      document.getElementById('stu-doc-title').textContent = `수업 자료: ${title} (${currentPage} / ${info.numPages} 쪽)`;
     } else if (kind === 'image' && url) {
-      await renderImageToCanvas(url, bgCanvas);
+      info = await renderImageToCanvas(url, bgCanvas);
     } else {
-      renderBlankBoardToCanvas(bgCanvas);
+      info = renderBlankBoardToCanvas(bgCanvas);
     }
+    syncOverlayCanvasDimensions(info.width, info.height);
   } catch (err) {
     console.error('Student doc render error:', err);
-    renderBlankBoardToCanvas(bgCanvas);
+    const info = renderBlankBoardToCanvas(bgCanvas);
+    syncOverlayCanvasDimensions(info.width, info.height);
   }
+  renderSharedOverlay();
+  redrawTeacherInk();
+  redrawStudentInk();
 }
 
 function renderSharedOverlay() {
@@ -286,37 +302,11 @@ function renderSharedOverlay() {
   img.src = state.sharedStudentOverlay.imageData;
 }
 
-function drawStroke(ctx, s) {
-  if (!s.points || !s.points.length) return;
-  ctx.save();
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  if (s.tool === 'eraser') {
-    ctx.globalCompositeOperation = 'destination-out';
-    ctx.strokeStyle = 'rgba(0,0,0,1)';
-    ctx.lineWidth = s.width * 4;
-  } else if (s.tool === 'highlighter') {
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.strokeStyle = s.color;
-    ctx.lineWidth = s.width * 5;
-  } else {
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.strokeStyle = s.color;
-    ctx.lineWidth = s.width;
-  }
-  ctx.beginPath();
-  ctx.moveTo(s.points[0].x, s.points[0].y);
-  if (s.points.length === 1) ctx.lineTo(s.points[0].x + 0.1, s.points[0].y + 0.1);
-  else for (let i = 1; i < s.points.length; i++) ctx.lineTo(s.points[i].x, s.points[i].y);
-  ctx.stroke();
-  ctx.restore();
-}
-
 function redrawTeacherInk() {
   teacherInkCtx.clearRect(0, 0, teacherInkCanvas.width, teacherInkCanvas.height);
   if (!document.getElementById('toggle-teacher-ink').checked) return;
   const strokes = state.teacherStrokesByPage[String(state.doc.currentPage)] || [];
-  for (const s of strokes) drawStroke(teacherInkCtx, s);
+  for (const s of strokes) drawNormalizedStroke(teacherInkCtx, teacherInkCanvas, s);
 }
 
 document.getElementById('toggle-teacher-ink').addEventListener('change', () => {
@@ -336,8 +326,8 @@ function getStudentStrokes() {
 
 function redrawStudentInk() {
   studentInkCtx.clearRect(0, 0, studentInkCanvas.width, studentInkCanvas.height);
-  for (const s of getStudentStrokes()) drawStroke(studentInkCtx, s);
-  if (currentStroke) drawStroke(studentInkCtx, currentStroke);
+  for (const s of getStudentStrokes()) drawNormalizedStroke(studentInkCtx, studentInkCanvas, s);
+  if (currentStroke) drawNormalizedStroke(studentInkCtx, studentInkCanvas, currentStroke);
 }
 
 document.getElementById('student-tools').addEventListener('click', (e) => {
@@ -345,6 +335,10 @@ document.getElementById('student-tools').addEventListener('click', (e) => {
   if (!btn) return;
   tool = btn.dataset.tool;
   if (btn.dataset.color) color = btn.dataset.color;
+  const isPan = tool === 'pan';
+  zoomCtrl.setPanMode(isPan);
+  studentInkCanvas.classList.toggle('pan-mode', isPan);
+
   document.querySelectorAll('#student-tools .swatch, #student-tools button').forEach((el) => {
     el.classList.remove('active', 'btn-primary');
   });
@@ -364,23 +358,24 @@ document.getElementById('btn-stu-clear').addEventListener('click', () => {
   schedulePreview();
 });
 
-function getPos(e) {
+function getNormalizedPos(e) {
   const rect = studentInkCanvas.getBoundingClientRect();
   return {
-    x: (e.clientX - rect.left) * (studentInkCanvas.width / rect.width),
-    y: (e.clientY - rect.top) * (studentInkCanvas.height / rect.height)
+    x: (e.clientX - rect.left) / rect.width,
+    y: (e.clientY - rect.top) / rect.height
   };
 }
 
 studentInkCanvas.addEventListener('pointerdown', (e) => {
-  if (isLocked()) return;
+  if (isLocked() || tool === 'pan') return;
   studentInkCanvas.setPointerCapture(e.pointerId);
   drawing = true;
   currentStroke = {
+    normalized: true,
     tool,
     color,
     width: Number(document.getElementById('stu-pen-width').value || 4),
-    points: [getPos(e)]
+    points: [getNormalizedPos(e)]
   };
   redrawStudentInk();
 });
@@ -388,7 +383,7 @@ studentInkCanvas.addEventListener('pointerdown', (e) => {
 studentInkCanvas.addEventListener('pointermove', (e) => {
   if (!drawing || !currentStroke) return;
   if (isLocked()) { drawing = false; currentStroke = null; return; }
-  currentStroke.points.push(getPos(e));
+  currentStroke.points.push(getNormalizedPos(e));
   redrawStudentInk();
 });
 
@@ -404,9 +399,10 @@ studentInkCanvas.addEventListener('pointerup', finishStudentStroke);
 studentInkCanvas.addEventListener('pointercancel', finishStudentStroke);
 
 // ==================== LIVE MONITORING STREAM & SUBMISSION ====================
-function buildCompositeDataUrl(scale = 0.45, mime = 'image/jpeg', quality = 0.72) {
-  const w = Math.round(bgCanvas.width * scale);
-  const h = Math.round(bgCanvas.height * scale);
+function buildCompositeDataUrl(targetMaxWidth = 640, mime = 'image/jpeg', quality = 0.72) {
+  const scale = Math.min(1, targetMaxWidth / (bgCanvas.width || 1600));
+  const w = Math.max(1, Math.round(bgCanvas.width * scale));
+  const h = Math.max(1, Math.round(bgCanvas.height * scale));
   const out = document.createElement('canvas');
   out.width = w;
   out.height = h;
@@ -422,7 +418,7 @@ function buildCompositeDataUrl(scale = 0.45, mime = 'image/jpeg', quality = 0.72
 
 function sendLivePreviewNow() {
   if (!state.joined) return;
-  const imageData = buildCompositeDataUrl(0.42, 'image/jpeg', 0.68);
+  const imageData = buildCompositeDataUrl(640, 'image/jpeg', 0.7);
   const inkOnlyData = studentInkCanvas.toDataURL('image/png');
   socket.emit('student:livePreview', { imageData, inkOnlyData });
 }
@@ -432,7 +428,6 @@ function schedulePreview() {
   previewTimer = setTimeout(sendLivePreviewNow, 450);
 }
 
-// Heartbeat preview every 5s so teacher monitoring stays fresh
 setInterval(() => {
   if (state.joined) sendLivePreviewNow();
 }, 5000);
@@ -443,7 +438,7 @@ document.getElementById('btn-submit-work').addEventListener('click', () => {
     alert('먼저 수업 자료 위에 터치펜으로 필기를 작성해 주세요.');
     return;
   }
-  const imageData = buildCompositeDataUrl(0.85, 'image/png', 0.92);
+  const imageData = buildCompositeDataUrl(1400, 'image/png', 0.92);
   const inkOnlyData = studentInkCanvas.toDataURL('image/png');
   socket.emit('student:submitWork', {
     page: state.doc.currentPage,

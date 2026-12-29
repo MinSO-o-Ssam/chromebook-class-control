@@ -71,7 +71,7 @@
     <!-- Main Split: Left (Lesson Material + Whiteboard) / Right (Live Monitoring + Submissions) -->
     <div class="main-split">
       <!-- LEFT: DOCUMENT + WHITEBOARD -->
-      <section class="card stack" style="padding:14px 16px;">
+      <section id="teacher-board-section" class="card stack" style="padding:14px 16px;">
         <!-- File Upload & Page Nav -->
         <div class="row between" style="padding-bottom:10px; border-bottom:1px solid var(--border);">
           <div class="row">
@@ -90,23 +90,30 @@
 
         <div class="row between" style="font-size:12px;">
           <span id="doc-title" style="font-weight:600; color:var(--primary);">현재 자료: 빈 화이트보드</span>
-          <span id="upload-status" style="color:var(--muted);"></span>
+          <div class="row" style="gap:5px;">
+            <span id="upload-status" style="color:var(--muted);"></span>
+            <button id="btn-zoom-out" class="btn btn-xs" title="축소">－</button>
+            <button id="btn-zoom-reset" class="btn btn-xs timer-readout" title="100% 폭 맞춤">100%</button>
+            <button id="btn-zoom-in" class="btn btn-xs" title="확대">＋</button>
+            <button id="btn-fullscreen" class="btn btn-xs">전체화면</button>
+          </div>
         </div>
 
-        <!-- Pen Toolbar -->
+        <!-- Pen & Pan Toolbar -->
         <div class="row between" style="background:var(--subtle); padding:8px 10px; border-radius:8px; border:1px solid var(--border);">
           <div class="row" id="teacher-tools">
-            <span style="font-size:12px; color:var(--muted);">판서펜:</span>
+            <span style="font-size:12px; color:var(--muted);">도구:</span>
             <button class="swatch active" data-tool="pen" data-color="#dc2626" style="background:#dc2626;" title="빨강"></button>
             <button class="swatch" data-tool="pen" data-color="#2563eb" style="background:#2563eb;" title="파랑"></button>
             <button class="swatch" data-tool="pen" data-color="#0f172a" style="background:#0f172a;" title="검정"></button>
             <button class="swatch" data-tool="pen" data-color="#16a34a" style="background:#16a34a;" title="초록"></button>
             <button class="btn btn-xs" data-tool="highlighter" data-color="rgba(250,204,21,0.45)" style="background:#fde047; color:#0f172a;">형광펜</button>
             <button class="btn btn-xs" data-tool="eraser">지우개</button>
+            <button class="btn btn-xs" data-tool="pan" title="확대된 자료 화면 이동">✋ 이동</button>
           </div>
           <div class="row">
             <span style="font-size:12px; color:var(--muted);">굵기</span>
-            <input id="pen-width" type="range" min="2" max="14" value="4" style="width:75px;" />
+            <input id="pen-width" type="range" min="2" max="14" value="4" style="width:70px;" />
             <button id="btn-undo" class="btn btn-xs">실행취소</button>
             <button id="btn-clear-ink" class="btn btn-xs btn-danger">현재 쪽 지우기</button>
           </div>
@@ -117,11 +124,13 @@
           <button id="btn-stop-share-student" class="btn btn-xs">학생 필기 내리기</button>
         </div>
 
-        <!-- Layered Whiteboard Canvas -->
-        <div class="board-wrap">
-          <canvas id="bg-canvas" width="1280" height="720"></canvas>
-          <canvas id="shared-canvas" width="1280" height="720"></canvas>
-          <canvas id="ink-canvas" width="1280" height="720" class="draw-canvas"></canvas>
+        <!-- Zoomable & Pannable Layered Whiteboard -->
+        <div id="board-viewport" class="board-viewport">
+          <div id="board-stage" class="board-stage">
+            <canvas id="bg-canvas" width="1600" height="900"></canvas>
+            <canvas id="shared-canvas" width="1600" height="900"></canvas>
+            <canvas id="ink-canvas" width="1600" height="900" class="draw-canvas"></canvas>
+          </div>
         </div>
       </section>
 

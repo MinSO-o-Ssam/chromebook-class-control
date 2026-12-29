@@ -17,35 +17,34 @@ export async function loadPdfDocument(url) {
   return doc;
 }
 
+/**
+ * Renders a PDF page at high resolution (2000px wide) matching the page's natural aspect ratio
+ * so A4 portrait worksheets and landscape PPT slides both stay razor-sharp even at 250%~300% zoom.
+ */
 export async function renderPdfPageToCanvas(url, pageNum, canvas) {
   const doc = await loadPdfDocument(url);
   const safePage = Math.max(1, Math.min(doc.numPages, Number(pageNum || 1)));
   const page = await doc.getPage(safePage);
 
-  const ctx = canvas.getContext('2d');
-  const cw = canvas.width;
-  const ch = canvas.height;
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, cw, ch);
-
   const baseViewport = page.getViewport({ scale: 1 });
-  const scale = Math.min(cw / baseViewport.width, ch / baseViewport.height);
+  const targetWidth = 2000;
+  const scale = targetWidth / baseViewport.width;
   const viewport = page.getViewport({ scale });
 
-  const off = document.createElement('canvas');
-  off.width = Math.ceil(viewport.width);
-  off.height = Math.ceil(viewport.height);
-  const offCtx = off.getContext('2d');
-  offCtx.fillStyle = '#ffffff';
-  offCtx.fillRect(0, 0, off.width, off.height);
+  canvas.width = Math.ceil(viewport.width);
+  canvas.height = Math.ceil(viewport.height);
 
-  await page.render({ canvasContext: offCtx, viewport }).promise;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  const dx = Math.floor((cw - off.width) / 2);
-  const dy = Math.floor((ch - off.height) / 2);
-  ctx.drawImage(off, dx, dy);
+  await page.render({ canvasContext: ctx, viewport }).promise;
 
-  return doc.numPages;
+  return {
+    numPages: doc.numPages,
+    width: canvas.width,
+    height: canvas.height
+  };
 }
 
 export function renderImageToCanvas(url, canvas) {
@@ -53,16 +52,15 @@ export function renderImageToCanvas(url, canvas) {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
+      const targetWidth = Math.min(2000, Math.max(1280, img.naturalWidth || 1280));
+      const aspect = (img.naturalHeight || 720) / (img.naturalWidth || 1280);
+      canvas.width = targetWidth;
+      canvas.height = Math.round(targetWidth * aspect);
       const ctx = canvas.getContext('2d');
-      const cw = canvas.width;
-      const ch = canvas.height;
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, cw, ch);
-      const scale = Math.min(cw / img.width, ch / img.height);
-      const dw = img.width * scale;
-      const dh = img.height * scale;
-      ctx.drawImage(img, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
-      resolve(1);
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve({ numPages: 1, width: canvas.width, height: canvas.height });
     };
     img.onerror = reject;
     img.src = url;
@@ -70,15 +68,16 @@ export function renderImageToCanvas(url, canvas) {
 }
 
 export function renderBlankBoardToCanvas(canvas) {
+  canvas.width = 1600;
+  canvas.height = 900;
   const ctx = canvas.getContext('2d');
-  const w = canvas.width;
-  const h = canvas.height;
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, w, h);
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = '#cbd5e1';
-  for (let x = 24; x < w; x += 28) {
-    for (let y = 24; y < h; y += 28) {
+  for (let x = 28; x < canvas.width; x += 32) {
+    for (let y = 28; y < canvas.height; y += 32) {
       ctx.fillRect(x, y, 2, 2);
     }
   }
+  return { numPages: 1, width: canvas.width, height: canvas.height };
 }

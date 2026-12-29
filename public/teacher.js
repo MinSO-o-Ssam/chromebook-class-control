@@ -1,4 +1,5 @@
 import { renderPdfPageToCanvas, renderImageToCanvas, renderBlankBoardToCanvas } from '/pdf-helper.js';
+import { createZoomController, drawNormalizedStroke } from '/board-zoom.js';
 
 const socket = io();
 
@@ -17,11 +18,24 @@ const state = {
   zoomTarget: null
 };
 
-// Drawing state
+// Drawing & Zoom state
 const bgCanvas = document.getElementById('bg-canvas');
 const sharedCanvas = document.getElementById('shared-canvas');
 const inkCanvas = document.getElementById('ink-canvas');
 const inkCtx = inkCanvas.getContext('2d');
+
+const zoomCtrl = createZoomController({
+  viewportEl: document.getElementById('board-viewport'),
+  stageEl: document.getElementById('board-stage'),
+  zoomLabelEl: document.getElementById('btn-zoom-reset'),
+  sectionEl: document.getElementById('teacher-board-section'),
+  fullscreenBtnEl: document.getElementById('btn-fullscreen')
+});
+
+document.getElementById('btn-zoom-in').addEventListener('click', () => zoomCtrl.zoomBy(0.25));
+document.getElementById('btn-zoom-out').addEventListener('click', () => zoomCtrl.zoomBy(-0.25));
+document.getElementById('btn-zoom-reset').addEventListener('click', () => zoomCtrl.resetZoom());
+document.getElementById('btn-fullscreen').addEventListener('click', () => zoomCtrl.toggleFullscreen());
 
 let drawing = false;
 let tool = 'pen';
@@ -48,10 +62,10 @@ function joinAsTeacher() {
     }
     state.roomCode = roomCode;
     state.pin = pin;
-    applyFullState(res.state);
     document.getElementById('login-overlay').classList.add('hidden');
     document.getElementById('app').classList.remove('hidden');
     document.getElementById('room-badge').textContent = `수업 코드: ${state.roomCode}`;
+    applyFullState(res.state);
   });
 }
 
@@ -68,8 +82,6 @@ function applyFullState(s) {
 
   updateTimerUI();
   renderCurrentDocument();
-  renderSharedOverlay();
-  redrawInk();
   renderMonitorGrid();
   renderSubmissionsGrid();
 }
@@ -89,8 +101,6 @@ socket.on('doc:updated', ({ doc, teacherStrokesByPage, sharedStudentOverlay }) =
   state.teacherStrokesByPage = teacherStrokesByPage || {};
   state.sharedStudentOverlay = sharedStudentOverlay || null;
   renderCurrentDocument();
-  renderSharedOverlay();
-  redrawInk();
 });
 
 socket.on('doc:pageChanged', ({ currentPage, totalPages }) => {
@@ -98,8 +108,6 @@ socket.on('doc:pageChanged', ({ currentPage, totalPages }) => {
   state.doc.totalPages = totalPages;
   state.sharedStudentOverlay = null;
   renderCurrentDocument();
-  renderSharedOverlay();
-  redrawInk();
 });
 
 socket.on('teacher:strokesReplaced', ({ page, strokes }) => {
@@ -214,7 +222,7 @@ document.getElementById('doc-upload').addEventListener('change', async (e) => {
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || '업로드 실패');
-    statusEl.textContent = '학생 화면에 공유 완료!';
+    statusEl.textContent = '공유 완료!';
     setTimeout(() => { statusEl.textContent = ''; }, 3000);
   } catch (err) {
     statusEl.textContent = '';
@@ -236,32 +244,50 @@ document.getElementById('btn-next-page').addEventListener('click', () => {
   }
 });
 
+function syncOverlayCanvasDimensions(w, h) {
+  if (sharedCanvas.width !== w || sharedCanvas.height !== h) {
+    sharedCanvas.width = w;
+    sharedCanvas.height = h;
+  }
+  if (inkCanvas.width !== w || inkCanvas.height !== h) {
+    inkCanvas.width = w;
+    inkCanvas.height = h;
+  }
+  zoomCtrl.setDocumentSize(w, h);
+}
+
 async function renderCurrentDocument() {
   const { kind, url, currentPage, title } = state.doc;
   document.getElementById('doc-title').textContent = `현재 자료: ${title}`;
 
   try {
+    let info;
     if (kind === 'pdf' && url) {
-      const total = await renderPdfPageToCanvas(url, currentPage, bgCanvas);
-      if (total !== state.doc.totalPages) {
-        state.doc.totalPages = total;
-        socket.emit('teacher:setPage', { page: state.doc.currentPage, totalPages: total });
+      info = await renderPdfPageToCanvas(url, currentPage, bgCanvas);
+      if (info.numPages !== state.doc.totalPages) {
+        state.doc.totalPages = info.numPages;
+        socket.emit('teacher:setPage', { page: state.doc.currentPage, totalPages: info.numPages });
       }
     } else if (kind === 'image' && url) {
-      await renderImageToCanvas(url, bgCanvas);
+      info = await renderImageToCanvas(url, bgCanvas);
       state.doc.totalPages = 1;
     } else {
-      renderBlankBoardToCanvas(bgCanvas);
+      info = renderBlankBoardToCanvas(bgCanvas);
       state.doc.totalPages = 1;
     }
+    syncOverlayCanvasDimensions(info.width, info.height);
   } catch (err) {
     console.error('Document render error:', err);
-    renderBlankBoardToCanvas(bgCanvas);
+    const info = renderBlankBoardToCanvas(bgCanvas);
+    syncOverlayCanvasDimensions(info.width, info.height);
   }
 
   document.getElementById('page-indicator').textContent = `${state.doc.currentPage} / ${state.doc.totalPages} 쪽`;
   document.getElementById('btn-prev-page').disabled = state.doc.currentPage <= 1;
   document.getElementById('btn-next-page').disabled = state.doc.currentPage >= state.doc.totalPages;
+
+  renderSharedOverlay();
+  redrawInk();
 }
 
 function renderSharedOverlay() {
@@ -293,6 +319,10 @@ document.getElementById('teacher-tools').addEventListener('click', (e) => {
   if (!btn) return;
   tool = btn.dataset.tool;
   if (btn.dataset.color) color = btn.dataset.color;
+  const isPan = tool === 'pan';
+  zoomCtrl.setPanMode(isPan);
+  inkCanvas.classList.toggle('pan-mode', isPan);
+
   document.querySelectorAll('#teacher-tools .swatch, #teacher-tools button').forEach((el) => {
     el.classList.remove('active', 'btn-primary');
   });
@@ -313,61 +343,37 @@ function getPageStrokes() {
   return state.teacherStrokesByPage[key];
 }
 
-function drawStroke(ctx, s) {
-  if (!s.points || !s.points.length) return;
-  ctx.save();
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  if (s.tool === 'eraser') {
-    ctx.globalCompositeOperation = 'destination-out';
-    ctx.strokeStyle = 'rgba(0,0,0,1)';
-    ctx.lineWidth = s.width * 4;
-  } else if (s.tool === 'highlighter') {
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.strokeStyle = s.color;
-    ctx.lineWidth = s.width * 5;
-  } else {
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.strokeStyle = s.color;
-    ctx.lineWidth = s.width;
-  }
-  ctx.beginPath();
-  ctx.moveTo(s.points[0].x, s.points[0].y);
-  if (s.points.length === 1) ctx.lineTo(s.points[0].x + 0.1, s.points[0].y + 0.1);
-  else for (let i = 1; i < s.points.length; i++) ctx.lineTo(s.points[i].x, s.points[i].y);
-  ctx.stroke();
-  ctx.restore();
-}
-
 function redrawInk() {
   inkCtx.clearRect(0, 0, inkCanvas.width, inkCanvas.height);
-  for (const s of getPageStrokes()) drawStroke(inkCtx, s);
-  if (currentStroke) drawStroke(inkCtx, currentStroke);
+  for (const s of getPageStrokes()) drawNormalizedStroke(inkCtx, inkCanvas, s);
+  if (currentStroke) drawNormalizedStroke(inkCtx, inkCanvas, currentStroke);
 }
 
-function getPos(e) {
+function getNormalizedPos(e) {
   const rect = inkCanvas.getBoundingClientRect();
   return {
-    x: (e.clientX - rect.left) * (inkCanvas.width / rect.width),
-    y: (e.clientY - rect.top) * (inkCanvas.height / rect.height)
+    x: (e.clientX - rect.left) / rect.width,
+    y: (e.clientY - rect.top) / rect.height
   };
 }
 
 inkCanvas.addEventListener('pointerdown', (e) => {
+  if (tool === 'pan') return;
   inkCanvas.setPointerCapture(e.pointerId);
   drawing = true;
   currentStroke = {
+    normalized: true,
     tool,
     color,
     width: Number(document.getElementById('pen-width').value || 4),
-    points: [getPos(e)]
+    points: [getNormalizedPos(e)]
   };
   redrawInk();
 });
 
 inkCanvas.addEventListener('pointermove', (e) => {
   if (!drawing || !currentStroke) return;
-  currentStroke.points.push(getPos(e));
+  currentStroke.points.push(getNormalizedPos(e));
   redrawInk();
 });
 

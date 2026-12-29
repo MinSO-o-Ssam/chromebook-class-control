@@ -49,39 +49,48 @@
       </div>
     </header>
 
-    <section class="card stack" style="padding:12px 14px;">
+    <section id="student-board-section" class="card stack" style="padding:12px 14px;">
       <div class="row between" style="font-size:12px;">
         <strong id="stu-doc-title" style="color:var(--primary);">수업 자료: 빈 화이트보드 (1 / 1 쪽)</strong>
-        <label class="row" style="gap:5px; color:var(--muted); cursor:pointer;">
-          <input id="toggle-teacher-ink" type="checkbox" checked />
-          선생님 판서 함께 보기
-        </label>
+        <div class="row" style="gap:6px;">
+          <button id="btn-stu-zoom-out" class="btn btn-xs" title="축소">－</button>
+          <button id="btn-stu-zoom-reset" class="btn btn-xs timer-readout" title="100% 폭 맞춤">100%</button>
+          <button id="btn-stu-zoom-in" class="btn btn-xs" title="확대">＋</button>
+          <button id="btn-stu-fullscreen" class="btn btn-xs">전체화면</button>
+          <label class="row" style="gap:4px; color:var(--muted); cursor:pointer;">
+            <input id="toggle-teacher-ink" type="checkbox" checked />
+            선생님 판서 보기
+          </label>
+        </div>
       </div>
 
-      <!-- Student Pen Toolbar -->
+      <!-- Student Pen & Pan Toolbar -->
       <div class="row between" style="background:var(--subtle); padding:8px 10px; border-radius:8px; border:1px solid var(--border);">
         <div class="row" id="student-tools">
-          <span style="font-size:12px; color:var(--muted);">터치펜:</span>
+          <span style="font-size:12px; color:var(--muted);">도구:</span>
           <button class="swatch active" data-tool="pen" data-color="#2563eb" style="background:#2563eb;" title="파랑"></button>
           <button class="swatch" data-tool="pen" data-color="#0f172a" style="background:#0f172a;" title="검정"></button>
           <button class="swatch" data-tool="pen" data-color="#e11d48" style="background:#e11d48;" title="빨강"></button>
           <button class="swatch" data-tool="pen" data-color="#7c3aed" style="background:#7c3aed;" title="보라"></button>
           <button class="btn btn-xs" data-tool="eraser">지우개</button>
+          <button class="btn btn-xs" data-tool="pan" title="확대된 자료 화면 이동">✋ 이동</button>
         </div>
         <div class="row">
           <span style="font-size:12px; color:var(--muted);">굵기</span>
-          <input id="stu-pen-width" type="range" min="2" max="14" value="4" style="width:75px;" />
+          <input id="stu-pen-width" type="range" min="2" max="14" value="4" style="width:70px;" />
           <button id="btn-stu-undo" class="btn btn-xs">실행취소</button>
           <button id="btn-stu-clear" class="btn btn-xs btn-danger">현재 쪽 지우기</button>
         </div>
       </div>
 
-      <!-- Layered Canvas: [Doc BG] + [Shared Overlay] + [Teacher Ink] + [Student Touch-Pen Ink] -->
-      <div class="board-wrap">
-        <canvas id="bg-canvas" width="1280" height="720"></canvas>
-        <canvas id="shared-canvas" width="1280" height="720"></canvas>
-        <canvas id="teacher-ink-canvas" width="1280" height="720"></canvas>
-        <canvas id="student-ink-canvas" width="1280" height="720" class="draw-canvas"></canvas>
+      <!-- Zoomable & Pannable Layered Canvas -->
+      <div id="stu-board-viewport" class="board-viewport">
+        <div id="stu-board-stage" class="board-stage">
+          <canvas id="bg-canvas" width="1600" height="900"></canvas>
+          <canvas id="shared-canvas" width="1600" height="900"></canvas>
+          <canvas id="teacher-ink-canvas" width="1600" height="900"></canvas>
+          <canvas id="student-ink-canvas" width="1600" height="900" class="draw-canvas"></canvas>
+        </div>
       </div>
 
       <div class="row between">
