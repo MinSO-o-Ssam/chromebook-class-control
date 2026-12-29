@@ -15,6 +15,8 @@ const state = {
   isGlobalLocked: false,
   isSessionEnded: false,
   isIndividualLocked: false,
+  activeBoardId: 'default',
+  activeBoardLabel: '보드 1',
   doc: { kind: 'blank', title: '빈 화이트보드', url: null, currentPage: 1, totalPages: 1 },
   teacherStrokesByPage: {},
   studentStrokesByPage: {},
@@ -94,6 +96,8 @@ function joinClass() {
     state.isGlobalLocked = s.isGlobalLocked;
     state.isSessionEnded = s.isSessionEnded;
     state.isIndividualLocked = s.isIndividualLocked;
+    state.activeBoardId = s.activeBoardId || 'default';
+    state.activeBoardLabel = s.activeBoardLabel || '보드 1';
     state.doc = s.doc;
     state.teacherStrokesByPage = s.teacherStrokesByPage || {};
     state.sharedStudentOverlay = s.sharedStudentOverlay || null;
@@ -105,7 +109,6 @@ function joinClass() {
   });
 }
 
-// Rejoin automatically on reconnect
 socket.on('connect', () => {
   if (state.joined) {
     socket.emit('student:join', {
@@ -136,21 +139,25 @@ socket.on('student:individualLockAllCleared', () => {
   updateLockAndTimerUI();
 });
 
-socket.on('doc:updated', ({ doc, teacherStrokesByPage, sharedStudentOverlay }) => {
+socket.on('board:activated', ({ activeBoardId, activeBoardLabel, doc, teacherStrokesByPage, sharedStudentOverlay }) => {
+  state.activeBoardId = activeBoardId || 'default';
+  state.activeBoardLabel = activeBoardLabel || doc.title;
   state.doc = doc;
   state.teacherStrokesByPage = teacherStrokesByPage || {};
   state.sharedStudentOverlay = sharedStudentOverlay || null;
   renderCurrentDocument().then(() => sendLivePreviewNow());
 });
 
-socket.on('doc:pageChanged', ({ currentPage, totalPages }) => {
+socket.on('doc:pageChanged', ({ boardId, currentPage, totalPages }) => {
+  if (boardId && boardId !== state.activeBoardId) return;
   state.doc.currentPage = currentPage;
   state.doc.totalPages = totalPages;
   state.sharedStudentOverlay = null;
   renderCurrentDocument().then(() => sendLivePreviewNow());
 });
 
-socket.on('teacher:stroke', ({ page, stroke }) => {
+socket.on('teacher:stroke', ({ boardId, page, stroke }) => {
+  if (boardId && boardId !== state.activeBoardId) return;
   const key = String(page);
   if (!state.teacherStrokesByPage[key]) state.teacherStrokesByPage[key] = [];
   state.teacherStrokesByPage[key].push(stroke);
@@ -160,7 +167,8 @@ socket.on('teacher:stroke', ({ page, stroke }) => {
   }
 });
 
-socket.on('teacher:strokesReplaced', ({ page, strokes }) => {
+socket.on('teacher:strokesReplaced', ({ boardId, page, strokes }) => {
+  if (boardId && boardId !== state.activeBoardId) return;
   state.teacherStrokesByPage[String(page)] = strokes;
   if (String(page) === String(state.doc.currentPage)) {
     redrawTeacherInk();
@@ -316,7 +324,7 @@ document.getElementById('toggle-teacher-ink').addEventListener('change', () => {
 
 // ==================== STUDENT TOUCH-PEN DRAWING ====================
 function getStudentPageKey() {
-  return `${state.doc.title}::${state.doc.currentPage}`;
+  return `${state.activeBoardId}::${state.doc.currentPage}`;
 }
 function getStudentStrokes() {
   const key = getStudentPageKey();

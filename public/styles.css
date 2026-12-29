@@ -203,3 +203,52 @@ button, input, select { font-family: inherit; }
 @media (max-width: 1024px) {
   .main-split { grid-template-columns: 1fr; }
 }
+
+/* Multi-Board Tabs */
+.board-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.board-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--subtle);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.board-tab.active {
+  background: var(--primary);
+  color: #ffffff;
+  border-color: var(--primary);
+}
+.board-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1;
+  border: none;
+  background: rgba(15, 23, 42, 0.12);
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+.board-tab.active .board-tab-close {
+  background: rgba(255, 255, 255, 0.25);
+}
+

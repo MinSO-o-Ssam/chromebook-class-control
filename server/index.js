@@ -21,7 +21,7 @@ fs.mkdirSync(CONVERTED_DIR, { recursive: true });
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
-  maxHttpBufferSize: 15 * 1024 * 1024, // 15MB for high-res canvas snapshots
+  maxHttpBufferSize: 15 * 1024 * 1024,
   cors: { origin: '*' }
 });
 
@@ -36,7 +36,7 @@ app.use((req, res, next) => {
   next();
 });
 
-// Static assets & bundled pdf.js (including Korean CID CMaps!)
+// Static assets & bundled pdf.js (including Korean CID CMaps)
 app.use(express.static(PUBLIC_DIR));
 app.use('/vendor/pdfjs/build', express.static(path.join(PDFJS_DIR, 'build')));
 app.use('/vendor/pdfjs/cmaps', express.static(path.join(PDFJS_DIR, 'cmaps')));
@@ -44,7 +44,6 @@ app.use('/vendor/pdfjs/standard_fonts', express.static(path.join(PDFJS_DIR, 'sta
 app.use('/files/uploads', express.static(UPLOADS_DIR));
 app.use('/files/converted', express.static(CONVERTED_DIR));
 
-// Multer storage for uploaded lesson files
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
   filename: (_req, file, cb) => {
@@ -55,15 +54,32 @@ const storage = multer.diskStorage({
 });
 const upload = multer({
   storage,
-  limits: { fileSize: 50 * 1024 * 1024 } // 50MB max
+  limits: { fileSize: 50 * 1024 * 1024 }
 });
 
-// ==================== IN-MEMORY CLASSROOM STATE ====================
+// ==================== IN-MEMORY MULTI-BOARD CLASSROOM STATE ====================
 const rooms = new Map();
+
+function createBlankBoard(seq) {
+  return {
+    id: `board-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    label: `보드 ${seq}`,
+    doc: {
+      kind: 'blank', // 'blank' | 'pdf' | 'image'
+      title: '빈 화이트보드',
+      url: null,
+      currentPage: 1,
+      totalPages: 1
+    },
+    teacherStrokesByPage: {},
+    sharedStudentOverlay: null
+  };
+}
 
 function getOrCreateRoom(rawCode) {
   const code = String(rawCode || '4829').trim().toUpperCase().slice(0, 16) || '4829';
   if (!rooms.has(code)) {
+    const firstBoard = createBlankBoard(1);
     rooms.set(code, {
       code,
       pin: DEFAULT_PIN,
@@ -71,32 +87,57 @@ function getOrCreateRoom(rawCode) {
       isRunning: false,
       isGlobalLocked: false,
       isSessionEnded: false,
-      doc: {
-        kind: 'blank', // 'blank' | 'pdf' | 'image'
-        title: '빈 화이트보드',
-        url: null,
-        currentPage: 1,
-        totalPages: 1
-      },
-      teacherStrokesByPage: {},
-      sharedStudentOverlay: null, // { studentName, page, imageData }
-      students: new Map(),        // studentId -> student state
-      submissions: []             // recent handwritten submissions
+      boardSeq: 1,
+      boards: [firstBoard],
+      activeBoardId: firstBoard.id,
+      students: new Map(),
+      submissions: []
     });
   }
   return rooms.get(code);
 }
 
+function getActiveBoard(room) {
+  let b = room.boards.find((x) => x.id === room.activeBoardId);
+  if (!b) {
+    if (!room.boards.length) {
+      room.boardSeq += 1;
+      room.boards.push(createBlankBoard(room.boardSeq));
+    }
+    b = room.boards[0];
+    room.activeBoardId = b.id;
+  }
+  return b;
+}
+
+function hasAnyTeacherStrokes(board) {
+  return Object.values(board.teacherStrokesByPage || {}).some((arr) => arr && arr.length > 0);
+}
+
+function serializeBoardsSummary(room) {
+  return room.boards.map((b) => ({
+    id: b.id,
+    label: b.label,
+    kind: b.doc.kind,
+    title: b.doc.title,
+    currentPage: b.doc.currentPage,
+    totalPages: b.doc.totalPages
+  }));
+}
+
 function serializeRoomForTeacher(room) {
+  const active = getActiveBoard(room);
   return {
     code: room.code,
     remainingSec: room.remainingSec,
     isRunning: room.isRunning,
     isGlobalLocked: room.isGlobalLocked,
     isSessionEnded: room.isSessionEnded,
-    doc: room.doc,
-    teacherStrokesByPage: room.teacherStrokesByPage,
-    sharedStudentOverlay: room.sharedStudentOverlay,
+    activeBoardId: active.id,
+    boards: serializeBoardsSummary(room),
+    doc: active.doc,
+    teacherStrokesByPage: active.teacherStrokesByPage,
+    sharedStudentOverlay: active.sharedStudentOverlay,
     students: Array.from(room.students.values()),
     submissions: room.submissions
   };
@@ -104,6 +145,7 @@ function serializeRoomForTeacher(room) {
 
 function serializeRoomForStudent(room, studentId) {
   const st = room.students.get(studentId);
+  const active = getActiveBoard(room);
   return {
     code: room.code,
     remainingSec: room.remainingSec,
@@ -111,10 +153,24 @@ function serializeRoomForStudent(room, studentId) {
     isGlobalLocked: room.isGlobalLocked,
     isSessionEnded: room.isSessionEnded,
     isIndividualLocked: st ? Boolean(st.locked) : false,
-    doc: room.doc,
-    teacherStrokesByPage: room.teacherStrokesByPage,
-    sharedStudentOverlay: room.sharedStudentOverlay
+    activeBoardId: active.id,
+    activeBoardLabel: active.label,
+    doc: active.doc,
+    teacherStrokesByPage: active.teacherStrokesByPage,
+    sharedStudentOverlay: active.sharedStudentOverlay
   };
+}
+
+function broadcastBoardState(room) {
+  const active = getActiveBoard(room);
+  io.to(`room:${room.code}`).emit('board:activated', {
+    activeBoardId: active.id,
+    activeBoardLabel: active.label,
+    boards: serializeBoardsSummary(room),
+    doc: active.doc,
+    teacherStrokesByPage: active.teacherStrokesByPage,
+    sharedStudentOverlay: active.sharedStudentOverlay
+  });
 }
 
 function broadcastRoomTimer(room) {
@@ -136,9 +192,7 @@ setInterval(() => {
     if (!room.isRunning) continue;
     if (room.remainingSec > 0) {
       room.remainingSec -= 1;
-      if (room.remainingSec === 0) {
-        room.isRunning = false;
-      }
+      if (room.remainingSec === 0) room.isRunning = false;
       broadcastRoomTimer(room);
     }
   }
@@ -149,7 +203,6 @@ app.get('/health', (_req, res) => res.json({ ok: true }));
 app.get('/teacher', (_req, res) => res.sendFile(path.join(PUBLIC_DIR, 'teacher.html')));
 app.get('/student', (_req, res) => res.sendFile(path.join(PUBLIC_DIR, 'student.html')));
 
-// Status endpoint polled by Chrome Extension to enforce browser-wide lock
 app.get('/api/rooms/:roomCode/status', (req, res) => {
   const room = getOrCreateRoom(req.params.roomCode);
   const studentId = req.query.studentId;
@@ -173,14 +226,13 @@ app.get('/api/rooms/:roomCode/status', (req, res) => {
   });
 });
 
-// Verify teacher PIN (used by Chrome Extension settings/unlock)
 app.post('/api/rooms/:roomCode/verify-pin', (req, res) => {
   const room = getOrCreateRoom(req.params.roomCode);
   const pin = String((req.body && req.body.pin) || '').trim();
   res.json({ ok: pin === room.pin });
 });
 
-// Upload PDF / PPT / PPTX / HWP / HWPX / Image and broadcast to class
+// Upload PDF / PPT / PPTX / HWP / HWPX / Image -> preserves existing boards by opening in a new board if current board is in use
 app.post('/api/rooms/:roomCode/upload', upload.single('file'), async (req, res) => {
   try {
     const room = getOrCreateRoom(req.params.roomCode);
@@ -193,23 +245,32 @@ app.post('/api/rooms/:roomCode/upload', upload.single('file'), async (req, res) 
     }
 
     const processed = await processUploadedDocument(req.file, UPLOADS_DIR, CONVERTED_DIR);
-    room.doc = {
+    const active = getActiveBoard(room);
+    const isCurrentEmptyBlank = active.doc.kind === 'blank' && !hasAnyTeacherStrokes(active);
+
+    let targetBoard;
+    if (isCurrentEmptyBlank) {
+      targetBoard = active;
+    } else {
+      room.boardSeq += 1;
+      targetBoard = createBlankBoard(room.boardSeq);
+      room.boards.push(targetBoard);
+      room.activeBoardId = targetBoard.id;
+    }
+
+    targetBoard.label = processed.title;
+    targetBoard.doc = {
       kind: processed.kind,
       title: processed.title,
       url: processed.url,
       currentPage: 1,
       totalPages: 1
     };
-    room.teacherStrokesByPage = {};
-    room.sharedStudentOverlay = null;
+    targetBoard.teacherStrokesByPage = {};
+    targetBoard.sharedStudentOverlay = null;
 
-    io.to(`room:${room.code}`).emit('doc:updated', {
-      doc: room.doc,
-      teacherStrokesByPage: room.teacherStrokesByPage,
-      sharedStudentOverlay: null
-    });
-
-    res.json({ ok: true, doc: room.doc });
+    broadcastBoardState(room);
+    res.json({ ok: true, boardId: targetBoard.id, doc: targetBoard.doc });
   } catch (err) {
     console.error('[upload error]', err);
     res.status(400).json({ error: err.message || '파일 처리 중 오류가 발생했습니다.' });
@@ -218,7 +279,6 @@ app.post('/api/rooms/:roomCode/upload', upload.single('file'), async (req, res) 
 
 // ==================== SOCKET.IO REAL-TIME EVENTS ====================
 io.on('connection', (socket) => {
-  // --- TEACHER JOIN ---
   socket.on('teacher:join', ({ roomCode, pin }, ack) => {
     const room = getOrCreateRoom(roomCode);
     const enteredPin = String(pin || '').trim();
@@ -233,13 +293,12 @@ io.on('connection', (socket) => {
     if (ack) ack({ ok: true, state: serializeRoomForTeacher(room) });
   });
 
-  // Helper to verify teacher socket
   function requireTeacher() {
     if (socket.data.role !== 'teacher' || !socket.data.roomCode) return null;
     return getOrCreateRoom(socket.data.roomCode);
   }
 
-  // --- TEACHER TIMER & LOCK CONTROLS ---
+  // --- TIMER & LOCK CONTROLS ---
   socket.on('teacher:adjustTime', ({ deltaSec }) => {
     const room = requireTeacher();
     if (!room) return;
@@ -306,83 +365,98 @@ io.on('connection', (socket) => {
     if (ack) ack({ ok: true });
   });
 
-  socket.on('teacher:changePin', ({ currentPin, newPin }, ack) => {
+  // --- MULTI-BOARD MANAGEMENT ---
+  socket.on('teacher:createBoard', () => {
     const room = requireTeacher();
     if (!room) return;
-    if (String(currentPin || '').trim() !== room.pin) {
-      if (ack) ack({ ok: false, error: '현재 PIN이 일치하지 않습니다.' });
-      return;
-    }
-    const clean = String(newPin || '').trim();
-    if (clean.length < 4) {
-      if (ack) ack({ ok: false, error: '새 PIN은 4자리 이상이어야 합니다.' });
-      return;
-    }
-    room.pin = clean;
-    if (ack) ack({ ok: true });
+    room.boardSeq += 1;
+    const b = createBlankBoard(room.boardSeq);
+    room.boards.push(b);
+    room.activeBoardId = b.id;
+    broadcastBoardState(room);
   });
 
-  // --- TEACHER DOCUMENT & WHITEBOARD CONTROLS ---
+  socket.on('teacher:switchBoard', ({ boardId }) => {
+    const room = requireTeacher();
+    if (!room) return;
+    const found = room.boards.find((x) => x.id === boardId);
+    if (!found) return;
+    room.activeBoardId = found.id;
+    broadcastBoardState(room);
+  });
+
+  socket.on('teacher:deleteBoard', ({ boardId }) => {
+    const room = requireTeacher();
+    if (!room || room.boards.length <= 1) return;
+    const idx = room.boards.findIndex((x) => x.id === boardId);
+    if (idx < 0) return;
+    room.boards.splice(idx, 1);
+    if (room.activeBoardId === boardId) {
+      room.activeBoardId = room.boards[Math.max(0, idx - 1)].id;
+    }
+    broadcastBoardState(room);
+  });
+
+  // --- ACTIVE BOARD PAGE & WHITEBOARD CONTROLS ---
   socket.on('teacher:setPage', ({ page, totalPages }) => {
     const room = requireTeacher();
     if (!room) return;
-    if (totalPages) room.doc.totalPages = Math.max(1, Number(totalPages));
-    room.doc.currentPage = Math.max(1, Math.min(room.doc.totalPages, Number(page || 1)));
-    room.sharedStudentOverlay = null;
+    const active = getActiveBoard(room);
+    if (totalPages) active.doc.totalPages = Math.max(1, Number(totalPages));
+    active.doc.currentPage = Math.max(1, Math.min(active.doc.totalPages, Number(page || 1)));
+    active.sharedStudentOverlay = null;
     io.to(`room:${room.code}`).emit('doc:pageChanged', {
-      currentPage: room.doc.currentPage,
-      totalPages: room.doc.totalPages
+      boardId: active.id,
+      currentPage: active.doc.currentPage,
+      totalPages: active.doc.totalPages,
+      boards: serializeBoardsSummary(room)
     });
   });
 
-  socket.on('teacher:setBlankBoard', () => {
+  socket.on('teacher:stroke', ({ boardId, page, stroke }) => {
     const room = requireTeacher();
     if (!room) return;
-    room.doc = { kind: 'blank', title: '빈 화이트보드', url: null, currentPage: 1, totalPages: 1 };
-    room.teacherStrokesByPage = {};
-    room.sharedStudentOverlay = null;
-    io.to(`room:${room.code}`).emit('doc:updated', {
-      doc: room.doc,
-      teacherStrokesByPage: room.teacherStrokesByPage,
-      sharedStudentOverlay: null
-    });
-  });
-
-  socket.on('teacher:stroke', ({ page, stroke }) => {
-    const room = requireTeacher();
-    if (!room) return;
-    const p = String(page || room.doc.currentPage);
-    if (!room.teacherStrokesByPage[p]) room.teacherStrokesByPage[p] = [];
-    room.teacherStrokesByPage[p].push(stroke);
-    socket.to(`room:${room.code}`).emit('teacher:stroke', { page: p, stroke });
+    const board = (boardId && room.boards.find((x) => x.id === boardId)) || getActiveBoard(room);
+    const p = String(page || board.doc.currentPage);
+    if (!board.teacherStrokesByPage[p]) board.teacherStrokesByPage[p] = [];
+    board.teacherStrokesByPage[p].push(stroke);
+    socket.to(`room:${room.code}`).emit('teacher:stroke', { boardId: board.id, page: p, stroke });
   });
 
   socket.on('teacher:undoStroke', ({ page }) => {
     const room = requireTeacher();
     if (!room) return;
-    const p = String(page || room.doc.currentPage);
-    if (room.teacherStrokesByPage[p] && room.teacherStrokesByPage[p].length > 0) {
-      room.teacherStrokesByPage[p].pop();
+    const active = getActiveBoard(room);
+    const p = String(page || active.doc.currentPage);
+    if (active.teacherStrokesByPage[p] && active.teacherStrokesByPage[p].length > 0) {
+      active.teacherStrokesByPage[p].pop();
     }
     io.to(`room:${room.code}`).emit('teacher:strokesReplaced', {
+      boardId: active.id,
       page: p,
-      strokes: room.teacherStrokesByPage[p] || []
+      strokes: active.teacherStrokesByPage[p] || []
     });
   });
 
   socket.on('teacher:clearStrokes', ({ page }) => {
     const room = requireTeacher();
     if (!room) return;
-    const p = String(page || room.doc.currentPage);
-    room.teacherStrokesByPage[p] = [];
-    io.to(`room:${room.code}`).emit('teacher:strokesReplaced', { page: p, strokes: [] });
+    const active = getActiveBoard(room);
+    const p = String(page || active.doc.currentPage);
+    active.teacherStrokesByPage[p] = [];
+    io.to(`room:${room.code}`).emit('teacher:strokesReplaced', {
+      boardId: active.id,
+      page: p,
+      strokes: []
+    });
   });
 
   socket.on('teacher:shareStudentOverlay', ({ studentName, page, imageData }) => {
     const room = requireTeacher();
     if (!room) return;
-    room.sharedStudentOverlay = imageData ? { studentName, page, imageData } : null;
-    io.to(`room:${room.code}`).emit('board:sharedOverlay', room.sharedStudentOverlay);
+    const active = getActiveBoard(room);
+    active.sharedStudentOverlay = imageData ? { studentName, page, imageData } : null;
+    io.to(`room:${room.code}`).emit('board:sharedOverlay', active.sharedStudentOverlay);
   });
 
   // --- STUDENT JOIN & INTERACTIONS ---
@@ -411,7 +485,6 @@ io.on('connection', (socket) => {
     if (ack) ack({ ok: true, studentId: sid, state: serializeRoomForStudent(room, sid) });
   });
 
-  // Student live screen monitoring thumbnail update
   socket.on('student:livePreview', ({ imageData, inkOnlyData }) => {
     if (socket.data.role !== 'student') return;
     const room = getOrCreateRoom(socket.data.roomCode);
@@ -428,7 +501,6 @@ io.on('connection', (socket) => {
     });
   });
 
-  // Student formal handwritten submission
   socket.on('student:submitWork', ({ page, imageData, inkOnlyData }, ack) => {
     if (socket.data.role !== 'student') return;
     const room = getOrCreateRoom(socket.data.roomCode);
@@ -439,12 +511,14 @@ io.on('connection', (socket) => {
       if (ack) ack({ ok: false, error: '화면이 잠겨 있어 제출할 수 없습니다.' });
       return;
     }
+    const active = getActiveBoard(room);
     const sub = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       studentId: st.id,
       studentName: st.name,
-      docTitle: room.doc.title,
-      page: page || room.doc.currentPage,
+      boardId: active.id,
+      docTitle: active.doc.title,
+      page: page || active.doc.currentPage,
       time: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
       imageData,
       inkOnlyData
@@ -455,7 +529,6 @@ io.on('connection', (socket) => {
     if (ack) ack({ ok: true });
   });
 
-  // Student local teacher-PIN unlock (on student screen lock overlay)
   socket.on('student:unlockWithPin', ({ pin }, ack) => {
     if (socket.data.role !== 'student') return;
     const room = getOrCreateRoom(socket.data.roomCode);

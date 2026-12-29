@@ -72,14 +72,19 @@
     <div class="main-split">
       <!-- LEFT: DOCUMENT + WHITEBOARD -->
       <section id="teacher-board-section" class="card stack" style="padding:14px 16px;">
+        <!-- Multi-Board Tabs Bar -->
+        <div class="row between" style="gap:8px;">
+          <div id="board-tabs" class="board-tabs" style="flex:1 1 auto; min-width:0; border-bottom:none; padding-bottom:0;"></div>
+          <button id="btn-new-board" class="btn btn-xs btn-primary" style="flex-shrink:0;">＋ 새 보드</button>
+        </div>
+
         <!-- File Upload & Page Nav -->
-        <div class="row between" style="padding-bottom:10px; border-bottom:1px solid var(--border);">
+        <div class="row between" style="padding:8px 0 10px; border-top:1px solid var(--border); border-bottom:1px solid var(--border);">
           <div class="row">
             <label class="btn btn-primary btn-sm" style="cursor:pointer;">
-              파일 열기 (PDF · PPT · HWP · 이미지)
+              새 자료 열기 (PDF · PPT · HWP · 이미지)
               <input id="doc-upload" type="file" accept=".pdf,.ppt,.pptx,.hwp,.hwpx,image/*" class="hidden" />
             </label>
-            <button id="btn-blank-board" class="btn btn-sm">빈 화이트보드</button>
           </div>
           <div class="row">
             <button id="btn-prev-page" class="btn btn-sm">◀ 이전 쪽</button>

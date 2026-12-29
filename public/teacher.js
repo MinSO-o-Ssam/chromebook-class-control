@@ -10,6 +10,8 @@ const state = {
   isRunning: false,
   isGlobalLocked: false,
   isSessionEnded: false,
+  activeBoardId: null,
+  boards: [],
   doc: { kind: 'blank', title: '빈 화이트보드', url: null, currentPage: 1, totalPages: 1 },
   teacherStrokesByPage: {},
   sharedStudentOverlay: null,
@@ -74,6 +76,8 @@ function applyFullState(s) {
   state.isRunning = s.isRunning;
   state.isGlobalLocked = s.isGlobalLocked;
   state.isSessionEnded = s.isSessionEnded;
+  state.activeBoardId = s.activeBoardId;
+  state.boards = s.boards || [];
   state.doc = s.doc;
   state.teacherStrokesByPage = s.teacherStrokesByPage || {};
   state.sharedStudentOverlay = s.sharedStudentOverlay || null;
@@ -81,10 +85,47 @@ function applyFullState(s) {
   state.submissions = s.submissions || [];
 
   updateTimerUI();
+  renderBoardTabs();
   renderCurrentDocument();
   renderMonitorGrid();
   renderSubmissionsGrid();
 }
+
+function renderBoardTabs() {
+  const container = document.getElementById('board-tabs');
+  if (!container) return;
+  container.innerHTML = '';
+  state.boards.forEach((b, idx) => {
+    const tab = document.createElement('div');
+    tab.className = `board-tab ${b.id === state.activeBoardId ? 'active' : ''}`;
+    tab.dataset.boardId = b.id;
+    const shortName = b.label.length > 18 ? `${b.label.slice(0, 17)}…` : b.label;
+    tab.innerHTML = `
+      <span>${idx + 1}. ${escapeHtml(shortName)}</span>
+      ${state.boards.length > 1 ? `<button class="board-tab-close" data-del-board="${escapeHtml(b.id)}" title="보드 닫기">×</button>` : ''}
+    `;
+    container.appendChild(tab);
+  });
+}
+
+document.getElementById('board-tabs').addEventListener('click', (e) => {
+  const delBtn = e.target.closest('[data-del-board]');
+  if (delBtn) {
+    e.stopPropagation();
+    if (confirm('이 보드와 해당 보드의 판서를 삭제할까요?')) {
+      socket.emit('teacher:deleteBoard', { boardId: delBtn.dataset.delBoard });
+    }
+    return;
+  }
+  const tab = e.target.closest('[data-board-id]');
+  if (tab && tab.dataset.boardId !== state.activeBoardId) {
+    socket.emit('teacher:switchBoard', { boardId: tab.dataset.boardId });
+  }
+});
+
+document.getElementById('btn-new-board').addEventListener('click', () => {
+  socket.emit('teacher:createBoard');
+});
 
 // ==================== SOCKET EVENTS ====================
 socket.on('timer:sync', (t) => {
@@ -96,21 +137,30 @@ socket.on('timer:sync', (t) => {
   renderMonitorGrid();
 });
 
-socket.on('doc:updated', ({ doc, teacherStrokesByPage, sharedStudentOverlay }) => {
+socket.on('board:activated', ({ activeBoardId, boards, doc, teacherStrokesByPage, sharedStudentOverlay }) => {
+  state.activeBoardId = activeBoardId;
+  state.boards = boards || state.boards;
   state.doc = doc;
   state.teacherStrokesByPage = teacherStrokesByPage || {};
   state.sharedStudentOverlay = sharedStudentOverlay || null;
+  renderBoardTabs();
   renderCurrentDocument();
 });
 
-socket.on('doc:pageChanged', ({ currentPage, totalPages }) => {
+socket.on('doc:pageChanged', ({ boardId, currentPage, totalPages, boards }) => {
+  if (boards) {
+    state.boards = boards;
+    renderBoardTabs();
+  }
+  if (boardId && boardId !== state.activeBoardId) return;
   state.doc.currentPage = currentPage;
   state.doc.totalPages = totalPages;
   state.sharedStudentOverlay = null;
   renderCurrentDocument();
 });
 
-socket.on('teacher:strokesReplaced', ({ page, strokes }) => {
+socket.on('teacher:strokesReplaced', ({ boardId, page, strokes }) => {
+  if (boardId && boardId !== state.activeBoardId) return;
   state.teacherStrokesByPage[String(page)] = strokes;
   redrawInk();
 });
@@ -232,7 +282,6 @@ document.getElementById('doc-upload').addEventListener('change', async (e) => {
   }
 });
 
-document.getElementById('btn-blank-board').addEventListener('click', () => socket.emit('teacher:setBlankBoard'));
 document.getElementById('btn-prev-page').addEventListener('click', () => {
   if (state.doc.currentPage > 1) {
     socket.emit('teacher:setPage', { page: state.doc.currentPage - 1, totalPages: state.doc.totalPages });
@@ -384,7 +433,7 @@ function finishStroke() {
   currentStroke = null;
   getPageStrokes().push(finished);
   redrawInk();
-  socket.emit('teacher:stroke', { page: state.doc.currentPage, stroke: finished });
+  socket.emit('teacher:stroke', { boardId: state.activeBoardId, page: state.doc.currentPage, stroke: finished });
 }
 inkCanvas.addEventListener('pointerup', finishStroke);
 inkCanvas.addEventListener('pointercancel', finishStroke);
