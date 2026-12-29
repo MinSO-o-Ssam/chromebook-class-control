@@ -1,5 +1,5 @@
 import { renderPdfPageToCanvas, renderImageToCanvas, renderBlankBoardToCanvas } from '/pdf-helper.js';
-import { createZoomController, drawNormalizedStroke } from '/board-zoom.js';
+import { createZoomController, drawNormalizedStroke, eraseStrokesAtPoint } from '/board-zoom.js';
 
 const socket = io();
 const params = new URLSearchParams(window.location.search);
@@ -14,7 +14,9 @@ const state = {
   isRunning: false,
   isGlobalLocked: false,
   isSessionEnded: false,
+  shareTeacherInk: false,
   isIndividualLocked: false,
+  isOverrideUnlocked: false,
   activeBoardId: 'default',
   activeBoardLabel: '보드 1',
   doc: { kind: 'blank', title: '빈 화이트보드', url: null, currentPage: 1, totalPages: 1 },
@@ -50,6 +52,8 @@ document.getElementById('btn-stu-fullscreen').addEventListener('click', () => zo
 let drawing = false;
 let tool = 'pen';
 let color = '#2563eb';
+let penWidth = 4;
+let eraserWidth = 24;
 let currentStroke = null;
 let previewTimer = null;
 
@@ -63,7 +67,6 @@ document.getElementById('join-name').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') joinClass();
 });
 
-// Auto-join if launched from Chrome Extension with saved name
 if (params.get('autolaunch') === '1' && state.name) {
   joinClass();
 }
@@ -73,6 +76,7 @@ function applyStudentRoomState(s) {
   state.isRunning = s.isRunning;
   state.isGlobalLocked = s.isGlobalLocked;
   state.isSessionEnded = s.isSessionEnded;
+  state.shareTeacherInk = Boolean(s.shareTeacherInk);
   state.isIndividualLocked = Boolean(s.isIndividualLocked);
   state.isOverrideUnlocked = Boolean(s.isOverrideUnlocked);
   state.activeBoardId = s.activeBoardId || 'default';
@@ -137,10 +141,14 @@ socket.on('timer:sync', (t) => {
   state.isGlobalLocked = t.isGlobalLocked;
   state.isSessionEnded = t.isSessionEnded;
   if (state.isSessionEnded || state.isGlobalLocked || state.remainingSec <= 0) {
-    // Only clear overrideUnlock if timer just hit 0 or global lock turned on
     if (state.isRunning) state.isOverrideUnlocked = false;
   }
   updateLockAndTimerUI();
+});
+
+socket.on('board:shareInkChanged', ({ shareTeacherInk }) => {
+  state.shareTeacherInk = Boolean(shareTeacherInk);
+  redrawTeacherInk();
 });
 
 socket.on('student:individualLock', ({ locked, overrideUnlock }) => {
@@ -155,10 +163,11 @@ socket.on('student:individualLockAllCleared', () => {
   updateLockAndTimerUI();
 });
 
-socket.on('board:activated', ({ activeBoardId, activeBoardLabel, doc, teacherStrokesByPage, sharedStudentOverlay }) => {
+socket.on('board:activated', ({ activeBoardId, activeBoardLabel, doc, shareTeacherInk, teacherStrokesByPage, sharedStudentOverlay }) => {
   state.activeBoardId = activeBoardId || 'default';
   state.activeBoardLabel = activeBoardLabel || doc.title;
   state.doc = doc;
+  if (typeof shareTeacherInk === 'boolean') state.shareTeacherInk = shareTeacherInk;
   state.teacherStrokesByPage = teacherStrokesByPage || {};
   state.sharedStudentOverlay = sharedStudentOverlay || null;
   renderCurrentDocument().then(() => sendLivePreviewNow());
@@ -334,10 +343,30 @@ async function renderCurrentDocument() {
   redrawStudentInk();
 }
 
+function isViewingSharedScreen() {
+  return Boolean(state.sharedStudentOverlay && state.sharedStudentOverlay.imageData);
+}
+
 function renderSharedOverlay() {
   const sCtx = sharedCanvas.getContext('2d');
   sCtx.clearRect(0, 0, sharedCanvas.width, sharedCanvas.height);
-  if (!state.sharedStudentOverlay || !state.sharedStudentOverlay.imageData) return;
+  const banner = document.getElementById('student-shared-banner');
+  const textEl = document.getElementById('student-shared-text');
+
+  if (!isViewingSharedScreen()) {
+    if (banner) banner.classList.add('hidden');
+    // Restore viewer's own handwriting layer untouched!
+    studentInkCanvas.style.visibility = 'visible';
+    return;
+  }
+
+  // While viewing shared student screen, hide viewer's own ink so strokes never overlap
+  studentInkCanvas.style.visibility = 'hidden';
+  if (banner && textEl) {
+    textEl.textContent = `📢 ${state.sharedStudentOverlay.studentName} 학생의 공유 화면을 보고 있습니다`;
+    banner.classList.remove('hidden');
+  }
+
   const img = new Image();
   img.onload = () => {
     sCtx.clearRect(0, 0, sharedCanvas.width, sharedCanvas.height);
@@ -348,6 +377,8 @@ function renderSharedOverlay() {
 
 function redrawTeacherInk() {
   teacherInkCtx.clearRect(0, 0, teacherInkCanvas.width, teacherInkCanvas.height);
+  // Only show teacher annotations when teacher explicitly enables shareTeacherInk
+  if (!state.shareTeacherInk) return;
   if (!document.getElementById('toggle-teacher-ink').checked) return;
   const strokes = state.teacherStrokesByPage[String(state.doc.currentPage)] || [];
   for (const s of strokes) drawNormalizedStroke(teacherInkCtx, teacherInkCanvas, s);
@@ -359,6 +390,34 @@ document.getElementById('toggle-teacher-ink').addEventListener('change', () => {
 });
 
 // ==================== STUDENT TOUCH-PEN DRAWING ====================
+const stuSizeSlider = document.getElementById('stu-pen-width');
+const stuSizeLabel = document.getElementById('stu-size-label');
+const stuSizeValue = document.getElementById('stu-size-value');
+
+function syncStudentSizeSliderUI() {
+  const isEraser = tool === 'eraser' || tool === 'stroke-eraser';
+  if (isEraser) {
+    stuSizeLabel.textContent = tool === 'stroke-eraser' ? '지우개 범위' : '지우개 크기';
+    stuSizeSlider.min = '10';
+    stuSizeSlider.max = '70';
+    stuSizeSlider.value = String(eraserWidth);
+    stuSizeValue.textContent = String(eraserWidth);
+  } else {
+    stuSizeLabel.textContent = '펜 굵기';
+    stuSizeSlider.min = '2';
+    stuSizeSlider.max = '14';
+    stuSizeSlider.value = String(penWidth);
+    stuSizeValue.textContent = String(penWidth);
+  }
+}
+
+stuSizeSlider.addEventListener('input', () => {
+  const val = Number(stuSizeSlider.value);
+  if (tool === 'eraser' || tool === 'stroke-eraser') eraserWidth = val;
+  else penWidth = val;
+  stuSizeValue.textContent = String(val);
+});
+
 function getStudentPageKey() {
   return `${state.activeBoardId}::${state.doc.currentPage}`;
 }
@@ -388,15 +447,16 @@ document.getElementById('student-tools').addEventListener('click', (e) => {
   });
   if (btn.classList.contains('swatch')) btn.classList.add('active');
   else btn.classList.add('btn-primary');
+  syncStudentSizeSliderUI();
 });
 
 document.getElementById('btn-stu-undo').addEventListener('click', () => {
-  if (isLocked()) return;
+  if (isLocked() || isViewingSharedScreen()) return;
   const arr = getStudentStrokes();
   if (arr.length) { arr.pop(); redrawStudentInk(); schedulePreview(); }
 });
 document.getElementById('btn-stu-clear').addEventListener('click', () => {
-  if (isLocked()) return;
+  if (isLocked() || isViewingSharedScreen()) return;
   state.studentStrokesByPage[getStudentPageKey()] = [];
   redrawStudentInk();
   schedulePreview();
@@ -411,29 +471,51 @@ function getNormalizedPos(e) {
 }
 
 studentInkCanvas.addEventListener('pointerdown', (e) => {
-  if (isLocked() || tool === 'pan') return;
+  if (isLocked() || tool === 'pan' || isViewingSharedScreen()) return;
   studentInkCanvas.setPointerCapture(e.pointerId);
   drawing = true;
+  const pos = getNormalizedPos(e);
+
+  if (tool === 'stroke-eraser') {
+    if (eraseStrokesAtPoint(getStudentStrokes(), studentInkCanvas, pos.x, pos.y, eraserWidth * 0.55)) {
+      redrawStudentInk();
+      schedulePreview();
+    }
+    return;
+  }
+
   currentStroke = {
     normalized: true,
+    eraserSized: tool === 'eraser',
     tool,
     color,
-    width: Number(document.getElementById('stu-pen-width').value || 4),
-    points: [getNormalizedPos(e)]
+    width: tool === 'eraser' ? eraserWidth : penWidth,
+    points: [pos]
   };
   redrawStudentInk();
 });
 
 studentInkCanvas.addEventListener('pointermove', (e) => {
-  if (!drawing || !currentStroke) return;
-  if (isLocked()) { drawing = false; currentStroke = null; return; }
-  currentStroke.points.push(getNormalizedPos(e));
+  if (!drawing) return;
+  if (isLocked() || isViewingSharedScreen()) { drawing = false; currentStroke = null; return; }
+  const pos = getNormalizedPos(e);
+  if (tool === 'stroke-eraser') {
+    if (eraseStrokesAtPoint(getStudentStrokes(), studentInkCanvas, pos.x, pos.y, eraserWidth * 0.55)) {
+      redrawStudentInk();
+      schedulePreview();
+    }
+    return;
+  }
+  if (!currentStroke) return;
+  currentStroke.points.push(pos);
   redrawStudentInk();
 });
 
 function finishStudentStroke() {
-  if (!drawing || !currentStroke) return;
+  if (!drawing) return;
   drawing = false;
+  if (tool === 'stroke-eraser') return;
+  if (!currentStroke) return;
   getStudentStrokes().push(currentStroke);
   currentStroke = null;
   redrawStudentInk();
@@ -454,7 +536,6 @@ function buildCompositeDataUrl(targetMaxWidth = 640, mime = 'image/jpeg', qualit
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, w, h);
   ctx.drawImage(bgCanvas, 0, 0, w, h);
-  ctx.drawImage(sharedCanvas, 0, 0, w, h);
   ctx.drawImage(teacherInkCanvas, 0, 0, w, h);
   ctx.drawImage(studentInkCanvas, 0, 0, w, h);
   return out.toDataURL(mime, quality);

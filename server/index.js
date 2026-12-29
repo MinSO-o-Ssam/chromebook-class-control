@@ -87,6 +87,7 @@ function getOrCreateRoom(rawCode) {
       isRunning: false,
       isGlobalLocked: false,
       isSessionEnded: false,
+      shareTeacherInk: false,
       boardSeq: 1,
       boards: [firstBoard],
       activeBoardId: firstBoard.id,
@@ -133,6 +134,7 @@ function serializeRoomForTeacher(room) {
     isRunning: room.isRunning,
     isGlobalLocked: room.isGlobalLocked,
     isSessionEnded: room.isSessionEnded,
+    shareTeacherInk: Boolean(room.shareTeacherInk),
     activeBoardId: active.id,
     boards: serializeBoardsSummary(room),
     doc: active.doc,
@@ -159,6 +161,7 @@ function serializeRoomForStudent(room, studentId) {
     isRunning: room.isRunning,
     isGlobalLocked: room.isGlobalLocked,
     isSessionEnded: room.isSessionEnded,
+    shareTeacherInk: Boolean(room.shareTeacherInk),
     isIndividualLocked: st ? Boolean(st.locked) : false,
     isOverrideUnlocked: st ? Boolean(st.overrideUnlock) : false,
     activeBoardId: active.id,
@@ -176,6 +179,7 @@ function broadcastBoardState(room) {
     activeBoardLabel: active.label,
     boards: serializeBoardsSummary(room),
     doc: active.doc,
+    shareTeacherInk: Boolean(room.shareTeacherInk),
     teacherStrokesByPage: active.teacherStrokesByPage,
     sharedStudentOverlay: active.sharedStudentOverlay
   });
@@ -509,6 +513,28 @@ io.on('connection', (socket) => {
       boardId: active.id,
       page: p,
       strokes: []
+    });
+  });
+
+  socket.on('teacher:replaceStrokes', ({ boardId, page, strokes }) => {
+    const room = requireTeacher();
+    if (!room) return;
+    const board = (boardId && room.boards.find((x) => x.id === boardId)) || getActiveBoard(room);
+    const p = String(page || board.doc.currentPage);
+    board.teacherStrokesByPage[p] = Array.isArray(strokes) ? strokes : [];
+    socket.to(`room:${room.code}`).emit('teacher:strokesReplaced', {
+      boardId: board.id,
+      page: p,
+      strokes: board.teacherStrokesByPage[p]
+    });
+  });
+
+  socket.on('teacher:setShareInk', ({ enabled }) => {
+    const room = requireTeacher();
+    if (!room) return;
+    room.shareTeacherInk = Boolean(enabled);
+    io.to(`room:${room.code}`).emit('board:shareInkChanged', {
+      shareTeacherInk: room.shareTeacherInk
     });
   });
 

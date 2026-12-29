@@ -1,5 +1,5 @@
 import { renderPdfPageToCanvas, renderImageToCanvas, renderBlankBoardToCanvas } from '/pdf-helper.js';
-import { createZoomController, drawNormalizedStroke } from '/board-zoom.js';
+import { createZoomController, drawNormalizedStroke, eraseStrokesAtPoint } from '/board-zoom.js';
 
 const socket = io();
 
@@ -10,6 +10,7 @@ const state = {
   isRunning: false,
   isGlobalLocked: false,
   isSessionEnded: false,
+  shareTeacherInk: false,
   activeBoardId: null,
   boards: [],
   doc: { kind: 'blank', title: '빈 화이트보드', url: null, currentPage: 1, totalPages: 1 },
@@ -45,7 +46,10 @@ let joinedAsTeacher = false;
 let drawing = false;
 let tool = 'pen';
 let color = '#dc2626';
+let penWidth = 4;
+let eraserWidth = 24;
 let currentStroke = null;
+let strokeErasedDirty = false;
 
 // ==================== LOGIN & AUTO-REJOIN ====================
 document.getElementById('btn-login').addEventListener('click', joinAsTeacher);
@@ -84,11 +88,28 @@ socket.on('connect', () => {
   }
 });
 
+function updateShareInkButton() {
+  const btn = document.getElementById('btn-share-ink');
+  if (!btn) return;
+  if (state.shareTeacherInk) {
+    btn.textContent = '내 판서 공유: ON';
+    btn.className = 'btn btn-xs btn-primary';
+  } else {
+    btn.textContent = '내 판서 공유: OFF';
+    btn.className = 'btn btn-xs';
+  }
+}
+
+document.getElementById('btn-share-ink').addEventListener('click', () => {
+  socket.emit('teacher:setShareInk', { enabled: !state.shareTeacherInk });
+});
+
 function applyFullState(s) {
   state.remainingSec = s.remainingSec;
   state.isRunning = s.isRunning;
   state.isGlobalLocked = s.isGlobalLocked;
   state.isSessionEnded = s.isSessionEnded;
+  state.shareTeacherInk = Boolean(s.shareTeacherInk);
   state.activeBoardId = s.activeBoardId;
   state.boards = s.boards || [];
   state.doc = s.doc;
@@ -98,6 +119,7 @@ function applyFullState(s) {
   state.submissions = s.submissions || [];
 
   updateTimerUI();
+  updateShareInkButton();
   renderBoardTabs();
   renderCurrentDocument();
   renderMonitorGrid();
@@ -150,10 +172,19 @@ socket.on('timer:sync', (t) => {
   renderMonitorGrid();
 });
 
-socket.on('board:activated', ({ activeBoardId, boards, doc, teacherStrokesByPage, sharedStudentOverlay }) => {
+socket.on('board:shareInkChanged', ({ shareTeacherInk }) => {
+  state.shareTeacherInk = Boolean(shareTeacherInk);
+  updateShareInkButton();
+});
+
+socket.on('board:activated', ({ activeBoardId, boards, doc, shareTeacherInk, teacherStrokesByPage, sharedStudentOverlay }) => {
   state.activeBoardId = activeBoardId;
   state.boards = boards || state.boards;
   state.doc = doc;
+  if (typeof shareTeacherInk === 'boolean') {
+    state.shareTeacherInk = shareTeacherInk;
+    updateShareInkButton();
+  }
   state.teacherStrokesByPage = teacherStrokesByPage || {};
   state.sharedStudentOverlay = sharedStudentOverlay || null;
   renderBoardTabs();
@@ -393,6 +424,34 @@ document.getElementById('btn-stop-share-student').addEventListener('click', () =
 });
 
 // ==================== TEACHER WHITEBOARD INK ====================
+const sizeSlider = document.getElementById('pen-width');
+const sizeLabel = document.getElementById('size-label');
+const sizeValue = document.getElementById('size-value');
+
+function syncSizeSliderUI() {
+  const isEraser = tool === 'eraser' || tool === 'stroke-eraser';
+  if (isEraser) {
+    sizeLabel.textContent = tool === 'stroke-eraser' ? '지우개 범위' : '지우개 크기';
+    sizeSlider.min = '10';
+    sizeSlider.max = '70';
+    sizeSlider.value = String(eraserWidth);
+    sizeValue.textContent = String(eraserWidth);
+  } else {
+    sizeLabel.textContent = '펜 굵기';
+    sizeSlider.min = '2';
+    sizeSlider.max = '14';
+    sizeSlider.value = String(penWidth);
+    sizeValue.textContent = String(penWidth);
+  }
+}
+
+sizeSlider.addEventListener('input', () => {
+  const val = Number(sizeSlider.value);
+  if (tool === 'eraser' || tool === 'stroke-eraser') eraserWidth = val;
+  else penWidth = val;
+  sizeValue.textContent = String(val);
+});
+
 document.getElementById('teacher-tools').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-tool]');
   if (!btn) return;
@@ -407,6 +466,7 @@ document.getElementById('teacher-tools').addEventListener('click', (e) => {
   });
   if (btn.classList.contains('swatch')) btn.classList.add('active');
   else btn.classList.add('btn-primary');
+  syncSizeSliderUI();
 });
 
 document.getElementById('btn-undo').addEventListener('click', () => {
@@ -440,25 +500,58 @@ inkCanvas.addEventListener('pointerdown', (e) => {
   if (tool === 'pan') return;
   inkCanvas.setPointerCapture(e.pointerId);
   drawing = true;
+  const pos = getNormalizedPos(e);
+
+  if (tool === 'stroke-eraser') {
+    strokeErasedDirty = false;
+    if (eraseStrokesAtPoint(getPageStrokes(), inkCanvas, pos.x, pos.y, eraserWidth * 0.55)) {
+      strokeErasedDirty = true;
+      redrawInk();
+    }
+    return;
+  }
+
   currentStroke = {
     normalized: true,
+    eraserSized: tool === 'eraser',
     tool,
     color,
-    width: Number(document.getElementById('pen-width').value || 4),
-    points: [getNormalizedPos(e)]
+    width: tool === 'eraser' ? eraserWidth : penWidth,
+    points: [pos]
   };
   redrawInk();
 });
 
 inkCanvas.addEventListener('pointermove', (e) => {
-  if (!drawing || !currentStroke) return;
-  currentStroke.points.push(getNormalizedPos(e));
+  if (!drawing) return;
+  const pos = getNormalizedPos(e);
+  if (tool === 'stroke-eraser') {
+    if (eraseStrokesAtPoint(getPageStrokes(), inkCanvas, pos.x, pos.y, eraserWidth * 0.55)) {
+      strokeErasedDirty = true;
+      redrawInk();
+    }
+    return;
+  }
+  if (!currentStroke) return;
+  currentStroke.points.push(pos);
   redrawInk();
 });
 
 function finishStroke() {
-  if (!drawing || !currentStroke) return;
+  if (!drawing) return;
   drawing = false;
+  if (tool === 'stroke-eraser') {
+    if (strokeErasedDirty) {
+      strokeErasedDirty = false;
+      socket.emit('teacher:replaceStrokes', {
+        boardId: state.activeBoardId,
+        page: state.doc.currentPage,
+        strokes: getPageStrokes()
+      });
+    }
+    return;
+  }
+  if (!currentStroke) return;
   const finished = currentStroke;
   currentStroke = null;
   getPageStrokes().push(finished);

@@ -203,7 +203,7 @@ export function drawNormalizedStroke(ctx, canvas, s) {
   if (s.tool === 'eraser') {
     ctx.globalCompositeOperation = 'destination-out';
     ctx.strokeStyle = 'rgba(0,0,0,1)';
-    ctx.lineWidth = baseWidth * 4;
+    ctx.lineWidth = s.eraserSized ? baseWidth : baseWidth * 4;
   } else if (s.tool === 'highlighter') {
     ctx.globalCompositeOperation = 'source-over';
     ctx.strokeStyle = s.color;
@@ -225,4 +225,62 @@ export function drawNormalizedStroke(ctx, canvas, s) {
   }
   ctx.stroke();
   ctx.restore();
+}
+
+function distToSegmentSq(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return (px - x1) * (px - x1) + (py - y1) * (py - y1);
+  let t = ((px - x1) * dx + (py - y1) * dy) / lenSq;
+  t = Math.max(0, Math.min(1, t));
+  const projX = x1 + t * dx;
+  const projY = y1 + t * dy;
+  return (px - projX) * (px - projX) + (py - projY) * (py - projY);
+}
+
+/**
+ * Removes any non-eraser stroke whose path passes within hitRadiusPx of (normX, normY).
+ * Returns true if at least one stroke was removed.
+ */
+export function eraseStrokesAtPoint(strokes, canvas, normX, normY, hitRadiusPx = 18) {
+  if (!strokes || !strokes.length) return false;
+  const cw = canvas.width;
+  const ch = canvas.height;
+  const px = normX * cw;
+  const py = normY * ch;
+  const scaledRadius = hitRadiusPx * (cw / 1280);
+  let removed = false;
+
+  for (let i = strokes.length - 1; i >= 0; i--) {
+    const s = strokes[i];
+    if (!s || !s.points || !s.points.length) continue;
+    const isNorm = s.normalized === true || (s.points[0].x <= 1.05 && s.points[0].y <= 1.05);
+    const sw = isNorm ? cw : 1;
+    const sh = isNorm ? ch : 1;
+    const strokeHalf = ((s.width || 4) * (cw / 1280)) * 0.5;
+    const threshSq = (scaledRadius + strokeHalf) * (scaledRadius + strokeHalf);
+
+    let hit = false;
+    if (s.points.length === 1) {
+      const dx = px - s.points[0].x * sw;
+      const dy = py - s.points[0].y * sh;
+      if (dx * dx + dy * dy <= threshSq) hit = true;
+    } else {
+      for (let j = 1; j < s.points.length; j++) {
+        const dSq = distToSegmentSq(
+          px, py,
+          s.points[j - 1].x * sw, s.points[j - 1].y * sh,
+          s.points[j].x * sw, s.points[j].y * sh
+        );
+        if (dSq <= threshSq) { hit = true; break; }
+      }
+    }
+
+    if (hit) {
+      strokes.splice(i, 1);
+      removed = true;
+    }
+  }
+  return removed;
 }
